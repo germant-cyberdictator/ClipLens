@@ -4,7 +4,7 @@ import AppKit
 /// Quiet, non-blocking confirmations: a small floating pill that
 /// fades after about a second. Never steals focus, never opens a
 /// window, never blocks the return to the previous app.
-public final class FeedbackService: Sendable {
+@MainActor public final class FeedbackService {
 
     private var pillWindow: NSPanel?
     private var dismissTask: Task<Void, Never>?
@@ -58,7 +58,8 @@ public final class FeedbackService: Sendable {
 
             let symbolImage = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
-            let symbolView = NSImageView(image: symbolImage)
+            let symbolView = NSImageView()
+            symbolView.image = symbolImage
             symbolView.contentTintColor = .white
 
             let label = NSTextField(labelWithString: message)
@@ -92,6 +93,7 @@ public final class FeedbackService: Sendable {
             self.pillWindow = panel
             self.dismissTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { return }
                 self?.dismissTask = nil
                 self?.pillWindow?.orderOut(nil)
                 self?.pillWindow = nil

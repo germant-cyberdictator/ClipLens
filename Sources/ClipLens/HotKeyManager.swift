@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Carbon
+import ClipLensCore
 
 /// Global hotkey registration via Carbon `RegisterEventHotKey`.
 ///
@@ -36,39 +37,39 @@ public final class HotKeyManager {
         var newHotKeyRef: EventHotKeyRef?
         var newHandlerRef: EventHandlerRef?
 
-        var hotKeyID = EventHotKeyID(signature: Self.signature, id: Self.hotKeyIDValue)
+        let hotKeyID = EventHotKeyID(signature: Self.signature, id: Self.hotKeyIDValue)
         let result = RegisterEventHotKey(
             UInt32(keyCode), carbonModifiers(from: modifiers), hotKeyID,
-            GetCurrentEventTarget(), 0, &newHotKeyRef
+            GetApplicationEventTarget(), 0, &newHotKeyRef
         )
         guard result == noErr, newHotKeyRef != nil else { return false }
 
-        var eventType = EventTypeSpec(eventClass: kEventClassKeyboard,
-                                      eventKind: kEventHotKeyPressed)
+        var eventType = EventTypeSpec(eventClass: UInt32(kEventClassKeyboard),
+                                      eventKind: UInt32(kEventHotKeyPressed))
         // Capture `self` weakly in the C callback: the installed
         // handler is owned by the event manager, and a strong capture
         // would keep the manager alive forever.
         let installResult = InstallEventHandler(
-            GetCurrentEventTarget(),
-            { [weak self] _, event, _ in
+            GetApplicationEventTarget(),
+            { _, event, context in
+                guard let context else { return OSStatus(eventNotHandledErr) }
+                let owner = Unmanaged<HotKeyManager>.fromOpaque(context).takeUnretainedValue()
                 var pressedID = EventHotKeyID()
                 let paramSize = MemoryLayout<EventHotKeyID>.size
                 let err = GetEventParameter(
                     event,
                     EventParamName(kEventParamDirectObject),
                     EventParamType(typeEventHotKeyID),
-                    &pressedID,
-                    paramSize,
-                    nil
+                    nil, paramSize, nil, &pressedID
                 )
                 guard err == noErr,
                       pressedID.signature == HotKeyManager.signature,
                       pressedID.id == HotKeyManager.hotKeyIDValue
-                else { return noErr }
-                DispatchQueue.main.async { self?.handler?() }
+                else { return OSStatus(eventNotHandledErr) }
+                DispatchQueue.main.async { [weak owner] in owner?.handler?() }
                 return noErr
             },
-            1, &eventType, nil, &newHandlerRef
+            1, &eventType, Unmanaged.passUnretained(self).toOpaque(), &newHandlerRef
         )
         guard installResult == noErr, newHandlerRef != nil else {
             if let newHotKeyRef { UnregisterEventHotKey(newHotKeyRef) }
@@ -104,12 +105,12 @@ public final class HotKeyManager {
     /// (`UInt16`, not `UInt32`). The Carbon overlay exposes the
     /// individual modifier flags as `Int` constants, so set the raw
     /// bits directly instead of relying on their types.
-    private func carbonModifiers(from modifiers: UInt32) -> EventModifiers {
-        var result: EventModifiers = EventModifiers(rawValue: 0)
-        if modifiers & 0x0001 != 0 { result.insert(EventModifiers(rawValue: 0x0001)) } // controlKey
-        if modifiers & 0x0008 != 0 { result.insert(EventModifiers(rawValue: 0x0008)) } // optionKey
-        if modifiers & 0x0020 != 0 { result.insert(EventModifiers(rawValue: 0x0020)) } // shiftKey
-        if modifiers & 0x0040 != 0 { result.insert(EventModifiers(rawValue: 0x0040)) } // cmdKey
+    private func carbonModifiers(from modifiers: UInt32) -> UInt32 {
+        var result: UInt32 = 0
+        if modifiers & ClipLensSettings.modifierControl != 0 { result |= UInt32(controlKey) }
+        if modifiers & ClipLensSettings.modifierOption != 0 { result |= UInt32(optionKey) }
+        if modifiers & ClipLensSettings.modifierShift != 0 { result |= UInt32(shiftKey) }
+        if modifiers & ClipLensSettings.modifierCommand != 0 { result |= UInt32(cmdKey) }
         return result
     }
 }

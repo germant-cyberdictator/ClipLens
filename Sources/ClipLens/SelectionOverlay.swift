@@ -34,7 +34,7 @@ public final class SelectionOverlay: NSWindow {
         self.showDimensions = showDimensions
         super.init(
             contentRect: frame,
-            styleMask: [.borderless, .nonactivatingPanel],
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
@@ -120,6 +120,8 @@ private final class SelectionView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+
     override func mouseDown(with event: NSEvent) {
         onMouseDown?(convert(event.locationInWindow, to: self))
     }
@@ -151,7 +153,8 @@ private final class SelectionView: NSView {
         let outside = NSBezierPath(rect: bounds)
         outside.append(NSBezierPath(rect: selection))
         dim.setFill()
-        outside.fill(withFillRule: .evenOdd)
+        outside.windingRule = .evenOdd
+        outside.fill()
 
         // Crisp border with a soft outer glow for legibility.
         let border = NSBezierPath(rect: selection)
@@ -165,7 +168,7 @@ private final class SelectionView: NSView {
                 .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
                 .foregroundColor: NSColor.white,
             ]
-            let textSize = (label as NSString).size(attributes: attributes)
+            let textSize = (label as NSString).size(withAttributes: attributes)
             let labelRect = CGRect(
                 x: selection.midX - textSize.width / 2 - 6,
                 y: selection.maxY + 8,

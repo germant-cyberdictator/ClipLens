@@ -46,7 +46,7 @@ public final class CaptureService: Sendable {
         }
         let content: SCShareableContent
         do {
-            content = try await SCShareableContent.current()
+            content = try await SCShareableContent.current
         } catch {
             throw Self.mapError(error)
         }
@@ -57,13 +57,15 @@ public final class CaptureService: Sendable {
         // resolution by default; no pixel-size properties exist on
         // SCStreamConfiguration for still captures.
         let configuration = SCStreamConfiguration()
+        configuration.width = Int((screen.frame.width * screen.backingScaleFactor).rounded())
+        configuration.height = Int((screen.frame.height * screen.backingScaleFactor).rounded())
         configuration.showsCursor = false
         configuration.capturesAudio = false
         configuration.queueDepth = 1
 
         do {
             let image = try await SCScreenshotManager.captureImage(
-                contentFilter: SCContentFilter(display: display),
+                contentFilter: SCContentFilter(display: display, excludingWindows: []),
                 configuration: configuration
             )
             return (image, screen)
@@ -73,15 +75,14 @@ public final class CaptureService: Sendable {
     }
 
     private static func mapError(_ error: Error) -> CaptureError {
-        let nsError = error as NSError
+
         // ScreenCaptureKit reports a missing Screen Recording grant
         // as a CGError-domain error (kCGErrorScreenCaptureNotPermitted)
         // or, on some revisions, as a ScreenCaptureKit domain error
         // whose description mentions permission. Match defensively
         // instead of trusting a single numeric code.
         let description = error.localizedDescription.lowercased()
-        if nsError.domain == CGErrorDomain
-            || description.contains("permission")
+        if description.contains("permission")
             || description.contains("screen recording") {
             return .permissionDenied
         }

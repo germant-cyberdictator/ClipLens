@@ -9,52 +9,6 @@ struct SettingsView: View {
     let availableLanguages: [RecognitionLanguage]
     let onChange: (ClipLensSettings) -> Void
     let onShortcutChange: (UInt32, UInt32) -> Bool
-    @State private var recordingShortcut = false
-
-    /// Map SwiftUI `KeyEquivalent` values back to Carbon virtual
-    /// key codes for the letters and digits users realistically pick.
-    private static func carbonKeyCode(for key: KeyEquivalent) -> UInt32? {
-        switch key {
-        case "a": return 0x00
-        case "s": return 0x01
-        case "d": return 0x02
-        case "f": return 0x03
-        case "h": return 0x04
-        case "g": return 0x05
-        case "z": return 0x06
-        case "x": return 0x07
-        case "c": return 0x08
-        case "v": return 0x09
-        case "b": return 0x0B
-        case "q": return 0x0C
-        case "w": return 0x0D
-        case "e": return 0x0E
-        case "r": return 0x0F
-        case "y": return 0x10
-        case "t": return 0x11
-        case "u": return 0x12
-        case "i": return 0x13
-        case "o": return 0x14
-        case "p": return 0x15
-        case "1": return 0x1A
-        case "2": return 0x1B
-        case "3": return 0x1C
-        case "4": return 0x1D
-        case "6": return 0x1E
-        case "5": return 0x1F
-        case "9": return 0x21
-        case "7": return 0x22
-        case "-": return 0x23
-        case "8": return 0x24
-        case "0": return 0x25
-        case "m": return 0x34
-        case "n": return 0x33
-        case ",": return 0x2B
-        case ".": return 0x2F
-        default: return nil
-        }
-    }
-
     var body: some View {
         Form {
             Section("Recognition") {
@@ -100,59 +54,15 @@ struct SettingsView: View {
             }
 
             Section("Global Shortcut") {
-                HStack {
-                    Text(settings.shortcutDescription(
-                        keyCode: settings.shortcutKeyCode,
-                        modifiers: settings.shortcutModifiers
-                    ))
-                    .font(.system(.body, design: .monospaced))
-                    Spacer()
-                    Button(recordingShortcut ? "Press a key combination…" : "Change…") {
-                        recordingShortcut = true
-                    }
-                    .disabled(recordingShortcut)
-                    Button("Reset to ⌃ ⌥ ⌘ T") {
-                        let shortcut = ClipLensSettings.defaultShortcut
-                        if onShortcutChange(shortcut.keyCode, shortcut.modifiers) {
-                            settings.shortcutKeyCode = shortcut.keyCode
-                            settings.shortcutModifiers = shortcut.modifiers
-                            onChange(settings)
-                        }
+                ShortcutButton(settings: settings, apply: onShortcutChange)
+                    .frame(height: 30)
+                Button("Reset to ⌃ ⌥ ⌘ T") {
+                    let d = ClipLensSettings.defaultShortcut
+                    if onShortcutChange(d.keyCode, d.modifiers) {
+                        settings.shortcutKeyCode = d.keyCode
+                        settings.shortcutModifiers = d.modifiers
                     }
                 }
-                if recordingShortcut {
-                    Text("Press a key combination now. Escape cancels and keeps the current shortcut.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .onKeyPress { press in
-                guard recordingShortcut else { return .ignored }
-                if press.key == .escape {
-                    recordingShortcut = false
-                    return .handled
-                }
-                // Require at least one modifier so the shortcut does
-                // not shadow ordinary typing.
-                let mods = press.modifiers
-                guard mods.contains(.control) || mods.contains(.option)
-                        || mods.contains(.command) || mods.contains(.shift) else {
-                    return .ignored
-                }
-                var carbonModifiers: UInt32 = 0
-                if mods.contains(.control) { carbonModifiers |= ClipLensSettings.modifierControl }
-                if mods.contains(.option) { carbonModifiers |= ClipLensSettings.modifierOption }
-                if mods.contains(.shift) { carbonModifiers |= ClipLensSettings.modifierShift }
-                if mods.contains(.command) { carbonModifiers |= ClipLensSettings.modifierCommand }
-                if let keyCode = Self.carbonKeyCode(for: press.key) {
-                    if onShortcutChange(keyCode, carbonModifiers) {
-                        settings.shortcutKeyCode = keyCode
-                        settings.shortcutModifiers = carbonModifiers
-                        onChange(settings)
-                    }
-                }
-                recordingShortcut = false
-                return .handled
             }
         }
         .formStyle(.grouped)
@@ -186,4 +96,59 @@ final class SettingsWindowController: NSWindowController {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+private struct ShortcutButton: NSViewRepresentable {
+    let settings: ClipLensSettings
+    let apply: (UInt32, UInt32) -> Bool
+    func makeNSView(context: Context) -> Recorder {
+        let button = Recorder()
+        button.bezelStyle = .rounded
+        button.target = button
+        button.action = #selector(Recorder.beginRecording)
+        return button
+    }
+    func updateNSView(_ button: Recorder, context: Context) {
+        button.apply = apply
+        button.normalTitle = "Change " + settings.shortcutDescription(
+            keyCode: settings.shortcutKeyCode, modifiers: settings.shortcutModifiers)
+        if button.monitor == nil { button.title = button.normalTitle }
+    }
+    static func dismantleNSView(_ button: Recorder, coordinator: ()) { button.stop() }
+}
+
+private final class Recorder: NSButton {
+    var apply: ((UInt32, UInt32) -> Bool)?
+    var monitor: Any?
+    var normalTitle = ""
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        title = normalTitle
+    }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { stop() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+    @objc func beginRecording() {
+        if monitor != nil { stop(); return }
+        title = "Press shortcut or Escape"
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.window?.isKeyWindow == true else { return event }
+            if event.keyCode == 53 { self.stop(); return nil }
+            let flags = event.modifierFlags
+            var mods: UInt32 = 0
+            if flags.contains(.command) { mods |= ClipLensSettings.modifierCommand }
+            if flags.contains(.control) { mods |= ClipLensSettings.modifierControl }
+            if flags.contains(.option) { mods |= ClipLensSettings.modifierOption }
+            guard mods != 0 else { NSSound.beep(); return nil }
+            if flags.contains(.shift) { mods |= ClipLensSettings.modifierShift }
+            let key = UInt32(event.keyCode)
+            if self.apply?(key, mods) == true {
+                self.normalTitle = "Change " + ClipLensSettings().shortcutDescription(keyCode: key, modifiers: mods)
+            } else { NSSound.beep() }
+            self.stop()
+            return nil
+        }
+    }
 }

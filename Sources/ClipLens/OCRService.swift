@@ -43,8 +43,8 @@ public final class VisionOCREngine: OCREngine, @unchecked Sendable {
     /// Language discovery must query this same revision, otherwise
     /// the menu may offer languages the request cannot use (or hide
     /// ones it can).
-    public var activeRevision: VNRecognizeTextRequestRevision {
-        VNRecognizeTextRequestRevision1
+    public var activeRevision: Int {
+        VNRecognizeTextRequest.defaultRevision
     }
 
     public func recognize(
@@ -64,16 +64,17 @@ public final class VisionOCREngine: OCREngine, @unchecked Sendable {
             recognitionLanguages = [tag]
         }
 
-        let request = VNRecognizeTextRequest(revision: activeRevision)
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = !mode.disablesLanguageCorrection
-        if !recognitionLanguages.isEmpty {
-            request.recognitionLanguages = recognitionLanguages
-        }
-
+        let languages = recognitionLanguages
+        let revision = activeRevision
         // Perform on a background queue so the UI never blocks.
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
+                let request = VNRecognizeTextRequest()
+                request.revision = revision
+                request.recognitionLevel = .accurate
+                request.automaticallyDetectsLanguage = languages.isEmpty
+                request.usesLanguageCorrection = !mode.disablesLanguageCorrection
+                if !languages.isEmpty { request.recognitionLanguages = languages }
                 let handler = VNImageRequestHandler(cgImage: image, options: [:])
                 do {
                     try handler.perform([request])

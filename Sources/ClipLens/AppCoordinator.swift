@@ -134,7 +134,7 @@ public final class AppCoordinator: NSObject {
         // preference.
         activeMode = mode == .code ? .code : settings.outputMode
 
-        guard permissionService.isScreenRecordingGranted else {
+        if !permissionService.isScreenRecordingGranted {
             // Request on the user's action: this is what triggers the
             // system prompt. If still not granted, explain and offer
             // the System Settings page.
@@ -280,12 +280,10 @@ public final class AppCoordinator: NSObject {
     // MARK: - Languages
 
     private func refreshAvailableLanguages() {
-        // `supportedRecognitionLanguages(for:revision:)` throws when
-        // the requested revision is unavailable; fall back to the
-        // full language list so the menu never goes empty.
-        let supported = (try? VNRecognizeTextRequest.supportedRecognitionLanguages(
-            for: .accurate, revision: visionEngine.activeRevision
-        )) ?? []
+        let request = VNRecognizeTextRequest()
+        request.revision = visionEngine.activeRevision
+        request.recognitionLevel = .accurate
+        let supported = (try? request.supportedRecognitionLanguages()) ?? []
         availableLanguages = RecognitionLanguage.available(from: supported)
         if !availableLanguages.contains(settings.recognitionLanguage) {
             settings.recognitionLanguage = RecognitionLanguage.preferredDefault(

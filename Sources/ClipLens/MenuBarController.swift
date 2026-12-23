@@ -6,7 +6,7 @@ import ClipLensCore
 /// and no main window; this menu is the entire visible interface
 /// besides the selection overlay and the confirmation pill.
 @MainActor
-public final class MenuBarController: NSObject {
+public final class MenuBarController: NSObject, NSMenuDelegate {
 
     private let coordinator: AppCoordinator
     private let statusItem: NSStatusItem
@@ -32,6 +32,7 @@ public final class MenuBarController: NSObject {
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        menu.delegate = self
 
         let captureText = NSMenuItem(title: "Capture Text", action: #selector(captureText), keyEquivalent: "")
         captureText.image = NSImage(systemSymbolName: "text.viewfinder", accessibilityDescription: nil)
@@ -82,6 +83,7 @@ public final class MenuBarController: NSObject {
         quitItem.image = NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: nil)
         menu.addItem(quitItem)
 
+        for item in menu.items where item.action != nil { item.target = self }
         return menu
     }
 
@@ -89,6 +91,8 @@ public final class MenuBarController: NSObject {
 
     /// Rebuild the language and output-mode submenus from the
     /// coordinator's current state. Called when the menu opens.
+    public func menuNeedsUpdate(_ menu: NSMenu) { refreshMenu() }
+
     public func refreshMenu() {
         coordinator.refreshMenuState()
         if let languageMenu {
@@ -99,6 +103,7 @@ public final class MenuBarController: NSObject {
                     action: #selector(selectLanguage(_:)),
                     keyEquivalent: ""
                 )
+                item.target = self
                 item.representedObject = language.rawValue
                 item.state = language == coordinator.currentLanguage ? .on : .off
                 languageMenu.addItem(item)
@@ -112,6 +117,7 @@ public final class MenuBarController: NSObject {
                     action: #selector(selectOutputMode(_:)),
                     keyEquivalent: ""
                 )
+                item.target = self
                 item.representedObject = mode.rawValue
                 item.state = mode == coordinator.currentOutputMode ? .on : .off
                 outputModeMenu.addItem(item)

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build ClipLens.app locally on macOS 14+ (Apple Silicon or Intel).
-# Uses a SwiftPM release build so ClipLensCore is linked statically
+# Uses a native release build so ClipLensCore is linked statically
 # into the executable — no dylib to copy or sign separately.
 #
 # Usage:
@@ -13,7 +13,7 @@ cd "$(dirname "$0")"
 APP_NAME="ClipLens"
 APP_BUNDLE="$APP_NAME.app"
 BUILD_DIR=".build"
-PRODUCT="$BUILD_DIR/release/$APP_NAME"
+PRODUCT="$BUILD_DIR/native/$APP_NAME"
 
 if [[ "${1:-}" == "--clean" ]]; then
     rm -rf "$BUILD_DIR" "$APP_BUNDLE"
@@ -29,13 +29,11 @@ if ! command -v swift >/dev/null 2>&1; then
     exit 1
 fi
 
-echo "==> Building release executable with SwiftPM (macOS 14 target)"
-# Native architecture only (arm64 on Apple Silicon); a universal
-# binary would need a separate fat-binary step SwiftPM does not
-# provide for executables.
-swift build -c release \
-    --target ClipLens \
-    -Xswiftc -target -Xswiftc "$(uname -m)-apple-macos14.0"
+echo "==> Building for macOS 14+"
+mkdir -p "$BUILD_DIR/native"
+target="$(uname -m)-apple-macosx14.0"
+swiftc -O -target "$target" -module-name ClipLensCore -parse-as-library -emit-module -emit-module-path "$BUILD_DIR/native/ClipLensCore.swiftmodule" -emit-library -static -o "$BUILD_DIR/native/libClipLensCore.a" Sources/ClipLensCore/*.swift
+swiftc -O -target "$target" -module-name ClipLens -I "$BUILD_DIR/native" Sources/ClipLens/*.swift "$BUILD_DIR/native/libClipLensCore.a" -o "$PRODUCT"
 
 echo "==> Assembling $APP_BUNDLE"
 rm -rf "$APP_BUNDLE"
@@ -45,7 +43,7 @@ cp ClipLens/Info.plist "$APP_BUNDLE/Contents/Info.plist"
 
 if [[ -d ClipLens.iconset ]]; then
     echo "==> Compiling iconset into ClipLens.icns"
-    iconutil -c icns ClipLens.iconset -o "$APP_BUNDLE/Contents/Resources/$APP_NAME.icns"
+    swift scripts/pack-icon.swift "$APP_BUNDLE/Contents/Resources/$APP_NAME.icns"
 fi
 
 echo "==> Ad-hoc signing $APP_BUNDLE"
