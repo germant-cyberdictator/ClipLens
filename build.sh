@@ -39,6 +39,7 @@ echo "==> Assembling $APP_BUNDLE"
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$PRODUCT" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+cp LICENSE "$APP_BUNDLE/Contents/Resources/LICENSE.txt"
 cp ClipLens/Info.plist "$APP_BUNDLE/Contents/Info.plist"
 
 if [[ -d ClipLens.iconset ]]; then

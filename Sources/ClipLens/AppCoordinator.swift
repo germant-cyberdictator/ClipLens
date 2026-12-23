@@ -29,7 +29,10 @@ public final class AppCoordinator: NSObject {
     private var availableLanguages: [RecognitionLanguage] = [.auto, .english, .hebrew]
     private var overlays: [SelectionOverlay] = []
     private var isBusy = false
-    private(set) var lastStatus = "Ready · 1.0.2"
+    private static var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development"
+    }
+    private(set) var lastStatus = "Ready · " + AppCoordinator.version
 
     private func fail(_ reason: String) {
         lastStatus = reason
@@ -142,10 +145,22 @@ public final class AppCoordinator: NSObject {
 
     public func showAbout() {
         let alert = NSAlert()
-        alert.messageText = "ClipLens"
-        alert.informativeText = "A lightweight, offline screen-region OCR utility. Select text anywhere on screen and it lands on your clipboard. No accounts, no uploads, no history."
+        alert.messageText = "ClipLens " + Self.version
+        alert.informativeText = """
+        Created by Tsveer LLC
+        Copyright © 2026 Tsveer LLC · MIT License
+
+        Select a screen region to copy text. Apple Vision reads it on this Mac. ClipLens keeps no screenshots or text history.
+        """
         alert.addButton(withTitle: "OK")
-        alert.runModal()
+        if let license = Bundle.main.url(forResource: "LICENSE", withExtension: "txt") {
+            alert.addButton(withTitle: "View License")
+            if alert.runModal() == .alertSecondButtonReturn {
+                NSWorkspace.shared.open(license)
+            }
+        } else {
+            alert.runModal()
+        }
     }
 
     public func quit() {

@@ -12,6 +12,8 @@ Linux and were not compiled/tested during development on Linux.
 - [ ] **[Mac-only]** Launching shows a menu-bar icon and no Dock icon.
 - [ ] `swift test` passes (core logic; requires XCTest).
 
+- [ ] About ClipLens shows Tsveer LLC and opens the included MIT license.
+
 ## Hotkey & menu
 
 - [ ] Launch only one copy. Change the shortcut from the menu and use it while another app has focus.
@@ -40,7 +42,7 @@ Linux and were not compiled/tested during development on Linux.
 - [ ] Overlapping captures are ignored (second hotkey press during OCR).
 - [ ] Code mode preserves indentation, `https://` URLs, file paths, numbers.
 - [ ] Paragraph mode collapses to a single line.
-- [ ] Hebrew text is recognized and copied correctly (RTL).
+- [ ] Check Hebrew and mixed-script text where Vision supports it. Record recognition or ordering issues.
 - [ ] Unsupported language selection degrades gracefully (no crash, no clipboard change).
 
 ## Privacy & permissions

@@ -1,5 +1,7 @@
 # ClipLens
 
+**Created by Tsveer LLC** · macOS 14+ · [MIT License](LICENSE)
+
 Copy text from a screen region on macOS 14 or later. ClipLens lives in the menu bar and uses Apple Vision locally. It needs no account, model download or network connection.
 
 ## Capture text
@@ -35,3 +37,9 @@ For a local build, the app is ad-hoc signed. It is not notarized. Run the core t
 ## Privacy
 
 After you select a region, ClipLens requests a single frame of that display from ScreenCaptureKit. It crops the frame in memory and sends the selected pixels to Apple Vision on the Mac. ClipLens saves preferences, but no screenshots or OCR history. Recognized text is copied to the system clipboard. Clipboard managers and Universal Clipboard may handle it according to your settings.
+
+## Credits and license
+
+ClipLens is a project of Tsveer LLC. Tsveer LLC directed the design, selected the workflow and tested the app on macOS. The initial Swift implementation and first revision were generated with Glimmer running locally through OpenCode. OpenAI Codex assisted with code review, Mac integration and packaging. Neither model is required to run ClipLens.
+
+Copyright © 2026 Tsveer LLC. Released under the [MIT License](LICENSE). Keep the copyright and permission notice with copies or substantial portions of the software.
