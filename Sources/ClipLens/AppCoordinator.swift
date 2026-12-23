@@ -29,7 +29,7 @@ public final class AppCoordinator: NSObject {
     private var availableLanguages: [RecognitionLanguage] = [.auto, .english, .hebrew]
     private var overlays: [SelectionOverlay] = []
     private var isBusy = false
-    private(set) var lastStatus = "Ready · 1.0.1"
+    private(set) var lastStatus = "Ready · 1.0.2"
 
     private func fail(_ reason: String) {
         lastStatus = reason
@@ -286,26 +286,66 @@ public final class AppCoordinator: NSObject {
 
     // MARK: - Hotkey & launch at login
 
+    var shortcutName: String {
+        settings.shortcutDescription(keyCode: settings.shortcutKeyCode, modifiers: settings.shortcutModifiers)
+    }
+
+    var shortcutActive: Bool { hotKeyManager.isRegistered }
+
     private func registerHotKey() {
-        hotKeyManager.register(
-            keyCode: settings.shortcutKeyCode,
-            modifiers: settings.shortcutModifiers
-        ) { [weak self] in
+        hotKeyManager.onPress = { [weak self] in
+            guard NSApp.modalWindow == nil else { return }
             self?.captureText()
+        }
+        if !hotKeyManager.register(keyCode: settings.shortcutKeyCode, modifiers: settings.shortcutModifiers) {
+            fail(hotKeyManager.failure ?? "Shortcut unavailable")
+        }
+    }
+
+    func changeShortcut() {
+        NSApp.activate(ignoringOtherApps: true)
+        let prompt = NSAlert()
+        prompt.messageText = "Press a new capture shortcut"
+        prompt.informativeText = "Include Control, Option or Command. Try ⌘ ⇧ 2. Escape cancels."
+        prompt.addButton(withTitle: "Cancel")
+        var choice: (UInt32, UInt32)?
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { NSApp.abortModal(); return nil }
+            var mods: UInt32 = 0
+            if event.modifierFlags.contains(.control) { mods |= ClipLensSettings.modifierControl }
+            if event.modifierFlags.contains(.option) { mods |= ClipLensSettings.modifierOption }
+            if event.modifierFlags.contains(.command) { mods |= ClipLensSettings.modifierCommand }
+            guard mods != 0, !event.isARepeat else { NSSound.beep(); return nil }
+            if event.modifierFlags.contains(.shift) { mods |= ClipLensSettings.modifierShift }
+            choice = (UInt32(event.keyCode), mods)
+            NSApp.stopModal()
+            return nil
+        }
+        prompt.runModal()
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        if let (key, mods) = choice, registerHotKey(keyCode: key, modifiers: mods) {
+            settingsWindow?.close()
+            settingsWindow = nil
         }
     }
 
     @discardableResult
     private func registerHotKey(keyCode: UInt32, modifiers: UInt32) -> Bool {
-        let ok = hotKeyManager.register(keyCode: keyCode, modifiers: modifiers) { [weak self] in
-            self?.captureText()
+        guard hotKeyManager.register(keyCode: keyCode, modifiers: modifiers) else {
+            let message = hotKeyManager.failure ?? "Shortcut unavailable"
+            lastStatus = message
+            let alert = NSAlert()
+            alert.messageText = message
+            alert.informativeText = shortcutActive ? "Still using " + shortcutName : "Use Capture Text from the menu or choose another shortcut."
+            alert.runModal()
+            return false
         }
-        if ok {
-            settings.shortcutKeyCode = keyCode
-            settings.shortcutModifiers = modifiers
-            settingsRepository.save(settings)
-        }
-        return ok
+        settings.shortcutKeyCode = keyCode
+        settings.shortcutModifiers = modifiers
+        settingsRepository.save(settings)
+        lastStatus = "Shortcut saved · " + shortcutName
+        feedbackService.showShortcut(shortcutName)
+        return true
     }
 
     private func syncLaunchAtLogin() {

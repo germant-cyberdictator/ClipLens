@@ -19,7 +19,12 @@ if [[ ! -d "$APP_NAME.app" ]]; then
 fi
 
 mkdir -p "$DEST_DIR"
-rm -rf "$DEST"
+codesign --verify --deep --strict "$APP_NAME.app"
+if [[ -e "$DEST" || -L "$DEST" ]]; then
+    BACKUP=$(mktemp -d "$DEST_DIR/.ClipLens-backup.XXXXXX")
+    mv "$DEST" "$BACKUP/ClipLens.app"
+    echo "Previous copy saved in $BACKUP"
+fi
 cp -R "$APP_NAME.app" "$DEST"
 
 # Re-sign after copying so the signature covers the installed copy.

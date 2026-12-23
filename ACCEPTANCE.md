@@ -10,9 +10,15 @@ Linux and were not compiled/tested during development on Linux.
 - [ ] **[Mac-only]** `codesign --verify --deep --strict ClipLens.app` passes.
 - [ ] **[Mac-only]** `bash install.sh` installs to `~/Applications/ClipLens.app`.
 - [ ] **[Mac-only]** Launching shows a menu-bar icon and no Dock icon.
-- [ ] `swift test` passes (core logic; runs anywhere with a Swift toolchain).
+- [ ] `swift test` passes (core logic; requires XCTest).
 
 ## Hotkey & menu
+
+- [ ] Launch only one copy. Change the shortcut from the menu and use it while another app has focus.
+- [ ] Cancel recording with Escape. Confirm the saved shortcut is unchanged after relaunch.
+- [ ] Choose a shortcut registered exclusively elsewhere. Confirm a warning appears and the old shortcut still works.
+- [ ] Reset in Settings, relaunch and verify the original shortcut.
+- [ ] Test OCR reads the sample without updating the clipboard.
 
 - [ ] **[Mac-only]** `⌃ ⌥ ⌘ T` opens the selection overlay.
 - [ ] Menu shows Capture Text, Capture Code, Recognition Language,

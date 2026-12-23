@@ -10,6 +10,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     private let coordinator: AppCoordinator
     private let statusItem: NSStatusItem
+    private let shortcutItem = NSMenuItem()
     private let lastResult = NSMenuItem()
     private var languageMenu: NSMenu?
     private var outputModeMenu: NSMenu?
@@ -43,6 +44,10 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         let captureText = NSMenuItem(title: "Capture Text", action: #selector(captureText), keyEquivalent: "")
         captureText.image = NSImage(systemSymbolName: "text.viewfinder", accessibilityDescription: nil)
         menu.addItem(captureText)
+
+        shortcutItem.title = "Change Shortcut…"
+        shortcutItem.action = #selector(changeShortcut)
+        menu.addItem(shortcutItem)
 
         let captureCode = NSMenuItem(title: "Capture Code", action: #selector(captureCode), keyEquivalent: "")
         captureCode.image = NSImage(systemSymbolName: "chevron.left.forwardslash.chevron.right", accessibilityDescription: nil)
@@ -102,6 +107,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     public func refreshMenu() {
         lastResult.title = coordinator.lastStatus
+        shortcutItem.title = "Change Shortcut…   " + (coordinator.shortcutActive ? coordinator.shortcutName : "Unavailable")
         coordinator.refreshMenuState()
         if let languageMenu {
             languageMenu.removeAllItems()
@@ -138,6 +144,9 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     // MARK: - Actions
 
+    @objc private func changeShortcut() {
+        DispatchQueue.main.async { [weak self] in self?.coordinator.changeShortcut() }
+    }
     @objc private func testOCR() { coordinator.testOCR() }
     @objc private func captureText() { coordinator.captureText() }
     @objc private func captureCode() { coordinator.captureCode() }

@@ -19,6 +19,8 @@ import AppKit
         show(message: text, symbol: "checkmark.circle.fill")
     }
 
+    func showShortcut(_ name: String) { show(message: "Shortcut saved · " + name, symbol: "keyboard") }
+
     public func showFailure(_ message: String) {
         show(message: message, symbol: "exclamationmark.triangle.fill")
     }
