@@ -118,7 +118,7 @@ public enum RecognitionLanguage: String, Codable, CaseIterable, Identifiable, Se
     /// The best default when the stored preference is unavailable:
     /// English, then Hebrew, then Automatic.
     public static func preferredDefault(from availableLanguages: [RecognitionLanguage]) -> RecognitionLanguage {
-        for candidate in [.english, .hebrew, .auto] {
+        for candidate: RecognitionLanguage in [RecognitionLanguage.english, RecognitionLanguage.hebrew, RecognitionLanguage.auto] {
             if availableLanguages.contains(candidate) { return candidate }
         }
         return .auto

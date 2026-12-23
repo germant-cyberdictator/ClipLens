@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Vision
+import SwiftUI
 import ClipLensCore
 
 /// Owns the app's moving parts and orchestrates one capture cycle:
@@ -16,6 +17,7 @@ public final class AppCoordinator: NSObject {
 
     private let settingsRepository: SettingsRepository
     private let captureService = CaptureService()
+    private let visionEngine = VisionOCREngine()
     private let ocrService: OCRService
     private let clipboardService = ClipboardService()
     private let feedbackService = FeedbackService()
@@ -27,17 +29,19 @@ public final class AppCoordinator: NSObject {
     private var availableLanguages: [RecognitionLanguage] = [.auto, .english, .hebrew]
     private var overlays: [SelectionOverlay] = []
     private var isBusy = false
+    /// The app that was frontmost before the overlay appeared, so
+    /// focus can be restored when the capture cycle ends.
+    private var previouslyFocusedApp: NSRunningApplication?
     /// Mode to use for the capture currently in flight. "Capture Code"
     /// forces `.code` for one run without changing the saved setting.
     private var activeMode: OutputMode = .original
     private var settingsWindow: SettingsWindowController?
 
-    public init() {
+    public override init() {
         let store = UserDefaultsSettingsStore()
         settingsRepository = SettingsRepository(store: store)
         settings = settingsRepository.load()
-        let engine = VisionOCREngine()
-        ocrService = OCRService(engine: engine)
+        ocrService = OCRService(engine: visionEngine)
         super.init()
         refreshAvailableLanguages()
         registerHotKey()
@@ -46,7 +50,7 @@ public final class AppCoordinator: NSObject {
 
     // MARK: - State exposed to the menu bar
 
-    public var availableLanguages: [RecognitionLanguage] { availableLanguages }
+    public var availableRecognitionLanguages: [RecognitionLanguage] { availableLanguages }
     public var currentLanguage: RecognitionLanguage { settings.recognitionLanguage }
     public var currentOutputMode: OutputMode { settings.outputMode }
     public var launchAtLoginEnabled: Bool { settings.launchAtLogin }
@@ -131,14 +135,21 @@ public final class AppCoordinator: NSObject {
         activeMode = mode == .code ? .code : settings.outputMode
 
         guard permissionService.isScreenRecordingGranted else {
-            showPermissionPrompt()
-            return
+            // Request on the user's action: this is what triggers the
+            // system prompt. If still not granted, explain and offer
+            // the System Settings page.
+            if !permissionService.requestScreenRecording()
+                || !permissionService.isScreenRecordingGranted {
+                showPermissionPrompt()
+                return
+            }
         }
         showOverlays()
     }
 
     private func showOverlays() {
         isBusy = true
+        previouslyFocusedApp = NSWorkspace.shared.frontmostApplication
         overlays = NSScreen.screens.map { screen in
             let overlay = SelectionOverlay(frame: screen.frame, showDimensions: settings.showDimensions)
             overlay.onSelection = { [weak self] selection in
@@ -160,13 +171,18 @@ public final class AppCoordinator: NSObject {
         hideOverlays()
         Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isBusy = false }
+            defer {
+                self.isBusy = false
+                self.restorePreviousFocus()
+            }
             do {
                 let (image, _) = try await captureService.capture(screen: screen)
-                // The overlay covers the whole screen, so the
-                // selection is already in screen-relative points.
+                // The overlay window's frame is the screen's frame in
+                // global AppKit coordinates; the selection is in the
+                // overlay's local coordinates. Pass the actual global
+                // origin so pixelCrop can offset against the display.
                 guard let crop = CaptureGeometry.pixelCrop(
-                    windowFrame: PointRect(x: 0, y: 0,
+                    windowFrame: PointRect(x: screen.frame.origin.x, y: screen.frame.origin.y,
                                            width: screen.frame.width, height: screen.frame.height),
                     selection: selection,
                     display: CaptureGeometry.DisplayInfo(
@@ -201,7 +217,8 @@ public final class AppCoordinator: NSObject {
     private func handleCancel() {
         hideOverlays()
         isBusy = false
-        // Previous clipboard and focus are untouched on cancellation.
+        restorePreviousFocus()
+        // Previous clipboard is untouched on cancellation.
     }
 
     private func hideOverlays() {
@@ -209,6 +226,14 @@ public final class AppCoordinator: NSObject {
             overlay.orderOut(nil)
         }
         overlays.removeAll()
+    }
+
+    /// Hand focus back to the app the user was in before capturing.
+    private func restorePreviousFocus() {
+        if let app = previouslyFocusedApp, app != NSRunningApplication.current {
+            app.activate(options: [])
+        }
+        previouslyFocusedApp = nil
     }
 
     // MARK: - Permission prompt
@@ -259,7 +284,7 @@ public final class AppCoordinator: NSObject {
         // the requested revision is unavailable; fall back to the
         // full language list so the menu never goes empty.
         let supported = (try? VNRecognizeTextRequest.supportedRecognitionLanguages(
-            for: .accurate, revision: VNRecognizeTextRequestRevision1
+            for: .accurate, revision: visionEngine.activeRevision
         )) ?? []
         availableLanguages = RecognitionLanguage.available(from: supported)
         if !availableLanguages.contains(settings.recognitionLanguage) {

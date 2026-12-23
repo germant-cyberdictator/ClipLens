@@ -22,9 +22,25 @@ final class CaptureGeometryTests: XCTestCase {
             imagePixelSize: (width: 3024, height: 1964)
         )
         XCTAssertEqual(crop?.originX, 300)   // (100+50) * 2
-        XCTAssertEqual(crop?.originY, 1328)  // (982-200-50-100) * 2
+        XCTAssertEqual(crop?.originY, 1264)  // (982-200-50-100) * 2
         XCTAssertEqual(crop?.width, 400)
         XCTAssertEqual(crop?.height, 200)
+    }
+
+    func testFullDisplayOverlayOnNegativeOriginDisplay() {
+        // Overlay covers the whole left display (x=-1440). A selection
+        // at local x=10, 2x scale, must map to pixel x=20 — not to a
+        // value offset by the display origin.
+        let crop = CaptureGeometry.pixelCrop(
+            windowFrame: leftDisplay.bounds,
+            selection: PointRect(x: 10, y: 10, width: 100, height: 50),
+            display: leftDisplay,
+            imagePixelSize: (width: 2880, height: 1800)
+        )
+        XCTAssertEqual(crop?.originX, 20)
+        XCTAssertEqual(crop?.originY, 1680) // (900-10-50) * 2
+        XCTAssertEqual(crop?.width, 200)
+        XCTAssertEqual(crop?.height, 100)
     }
 
     func testNegativeDisplayOrigin() {

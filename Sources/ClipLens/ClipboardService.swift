@@ -9,6 +9,8 @@ public final class ClipboardService: Sendable {
     public init() {}
 
     /// Copy `text` only when it is nonempty after trimming.
+    /// Returns `true` only when the pasteboard accepted the write,
+    /// so callers confirm a copy only when it actually happened.
     /// Returns `false` (leaving the pasteboard untouched) otherwise.
     @discardableResult
     public func copy(_ text: String) -> Bool {
@@ -17,7 +19,6 @@ public final class ClipboardService: Sendable {
         }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        return true
+        return pasteboard.setString(text, forType: .string)
     }
 }

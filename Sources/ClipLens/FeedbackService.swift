@@ -50,7 +50,8 @@ public final class FeedbackService: Sendable {
 
             let stack = NSStackView()
             stack.orientation = .horizontal
-            stack.alignment = .center
+            // No alignment is set: the stack is pinned to the
+            // container's edges below, so its subviews fill the pill.
             stack.spacing = 8
             stack.translatesAutoresizingMaskIntoConstraints = false
             stack.edgeInsets = NSEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)

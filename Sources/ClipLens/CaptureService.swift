@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import ScreenCaptureKit
+import CoreGraphics
 import ClipLensCore
 
 /// Errors surfaced by capture. The UI turns these into a quiet
@@ -45,18 +46,17 @@ public final class CaptureService: Sendable {
         }
         let content: SCShareableContent
         do {
-            content = try await SCShareableContent.excludingWindows([])
+            content = try await SCShareableContent.current()
         } catch {
             throw Self.mapError(error)
         }
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw CaptureError.noDisplay
         }
+        // The screenshot is captured at the display's native backing
+        // resolution by default; no pixel-size properties exist on
+        // SCStreamConfiguration for still captures.
         let configuration = SCStreamConfiguration()
-        // Capture at the display's native backing resolution.
-        configuration.sourceRect = CGRect(origin: .zero, size: display.frame.size)
-        configuration.pixelWidth = Int(display.frame.width * screen.backingScaleFactor)
-        configuration.pixelHeight = Int(display.frame.height * screen.backingScaleFactor)
         configuration.showsCursor = false
         configuration.capturesAudio = false
         configuration.queueDepth = 1

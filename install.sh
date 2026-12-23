@@ -26,5 +26,8 @@ cp -R "$APP_NAME.app" "$DEST"
 codesign --force --deep --sign - --identifier "com.cliplens.ClipLens" "$DEST"
 codesign --verify --deep --strict "$DEST"
 
+echo "==> Dynamic dependencies (should be Apple frameworks / system only)"
+otool -L "$DEST/Contents/MacOS/$APP_NAME" || true
+
 echo "Installed $DEST"
 echo "Launch it from $DEST_DIR, or run: open \"$DEST\""

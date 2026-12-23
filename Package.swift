@@ -21,6 +21,10 @@ var targets: [Target] = [
     ),
 ]
 
+var products: [Product] = [
+    .library(name: "ClipLensCore", targets: ["ClipLensCore"]),
+]
+
 #if os(macOS)
 targets.append(
     .executableTarget(
@@ -29,6 +33,7 @@ targets.append(
         path: "Sources/ClipLens"
     )
 )
+products.append(.executable(name: "ClipLens", targets: ["ClipLens"]))
 #endif
 
 let package = Package(
@@ -36,11 +41,6 @@ let package = Package(
     platforms: [
         .macOS(.v14)
     ],
-    products: [
-        .library(name: "ClipLensCore", targets: ["ClipLensCore"]),
-        #if os(macOS)
-        .executable(name: "ClipLens", targets: ["ClipLens"]),
-        #endif
-    ],
+    products: products,
     targets: targets
 )

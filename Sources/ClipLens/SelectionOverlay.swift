@@ -49,8 +49,8 @@ public final class SelectionOverlay: NSWindow {
 
     /// Borderless windows do not become key by default, which would
     /// swallow Escape. Allow it so `keyDown` receives the event.
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
+    public override var canBecomeKey: Bool { true }
+    public override var canBecomeMain: Bool { false }
 
     // MARK: - Drag lifecycle
 
@@ -145,12 +145,13 @@ private final class SelectionView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let selection, !selection.isEmpty else { return }
-        // Dim everything outside the selection.
+        // Dim everything outside the selection by filling the full
+        // bounds and punching out the selection with an even-odd fill.
         let dim = NSColor.black.withAlphaComponent(0.25)
         let outside = NSBezierPath(rect: bounds)
-        outside.append(NSBezierPath(rect: selection).reversed())
+        outside.append(NSBezierPath(rect: selection))
         dim.setFill()
-        outside.fill()
+        outside.fill(withFillRule: .evenOdd)
 
         // Crisp border with a soft outer glow for legibility.
         let border = NSBezierPath(rect: selection)
@@ -173,10 +174,11 @@ private final class SelectionView: NSView {
             )
             NSColor.black.withAlphaComponent(0.55).setFill()
             NSBezierPath(roundedRect: labelRect, xRadius: 4, yRadius: 4).fill()
-            (label as NSString).draw(
-                at: CGPoint(x: labelRect.minX + 6, y: labelRect.minY + 4),
-                withAttributes: attributes
+            let textRect = CGRect(
+                x: labelRect.minX + 6, y: labelRect.minY + 4,
+                width: textSize.width, height: textSize.height
             )
+            (label as NSString).draw(in: textRect, withAttributes: attributes)
         }
     }
 }

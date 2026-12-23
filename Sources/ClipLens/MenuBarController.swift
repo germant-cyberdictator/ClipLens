@@ -93,7 +93,7 @@ public final class MenuBarController: NSObject {
         coordinator.refreshMenuState()
         if let languageMenu {
             languageMenu.removeAllItems()
-            for language in coordinator.availableLanguages {
+            for language in coordinator.availableRecognitionLanguages {
                 let item = NSMenuItem(
                     title: language.displayName,
                     action: #selector(selectLanguage(_:)),

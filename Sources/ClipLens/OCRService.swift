@@ -39,6 +39,14 @@ public final class VisionOCREngine: OCREngine, @unchecked Sendable {
 
     public init() {}
 
+    /// The Vision revision this engine actually uses for recognition.
+    /// Language discovery must query this same revision, otherwise
+    /// the menu may offer languages the request cannot use (or hide
+    /// ones it can).
+    public var activeRevision: VNRecognizeTextRequestRevision {
+        VNRecognizeTextRequestRevision1
+    }
+
     public func recognize(
         image: CGImage,
         language: RecognitionLanguage,
@@ -56,7 +64,7 @@ public final class VisionOCREngine: OCREngine, @unchecked Sendable {
             recognitionLanguages = [tag]
         }
 
-        let request = VNRecognizeTextRequest()
+        let request = VNRecognizeTextRequest(revision: activeRevision)
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = !mode.disablesLanguageCorrection
         if !recognitionLanguages.isEmpty {

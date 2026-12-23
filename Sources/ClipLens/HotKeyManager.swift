@@ -1,6 +1,6 @@
 import Foundation
 import AppKit
-import Carbon.HIToolbox
+import Carbon
 
 /// Global hotkey registration via Carbon `RegisterEventHotKey`.
 ///
@@ -15,7 +15,7 @@ public final class HotKeyManager {
     private var eventHandlerRef: EventHandlerRef?
     private var handler: Handler?
 
-    private static let signature: FourCharCode = 0x434C4E53 // "CLNS"
+    private static let signature: OSType = 0x434C4E53 // "CLNS"
     private static let hotKeyIDValue: UInt32 = 1
 
     public init() {}
@@ -25,18 +25,23 @@ public final class HotKeyManager {
     }
 
     /// Register (or re-register) the global shortcut.
-    /// Returns `false` when the combination is already taken.
+    ///
+    /// The new registration is attempted *before* the previous one is
+    /// torn down, so a failed replacement (combination already taken)
+    /// preserves the previously registered shortcut instead of
+    /// leaving the app with no hotkey at all. Returns `false` when
+    /// the combination is already taken.
     @discardableResult
     public func register(keyCode: UInt32, modifiers: UInt32, handler: @escaping Handler) -> Bool {
-        unregister()
-        self.handler = handler
+        var newHotKeyRef: EventHotKeyRef?
+        var newHandlerRef: EventHandlerRef?
 
         var hotKeyID = EventHotKeyID(signature: Self.signature, id: Self.hotKeyIDValue)
         let result = RegisterEventHotKey(
             UInt32(keyCode), carbonModifiers(from: modifiers), hotKeyID,
-            GetCurrentEventTarget(), 0, &hotKeyRef
+            GetCurrentEventTarget(), 0, &newHotKeyRef
         )
-        guard result == noErr else { return false }
+        guard result == noErr, newHotKeyRef != nil else { return false }
 
         var eventType = EventTypeSpec(eventClass: kEventClassKeyboard,
                                       eventKind: kEventHotKeyPressed)
@@ -52,7 +57,9 @@ public final class HotKeyManager {
                     event,
                     EventParamName(kEventParamDirectObject),
                     EventParamType(typeEventHotKeyID),
-                    &pressedID, paramSize, nil
+                    &pressedID,
+                    paramSize,
+                    nil
                 )
                 guard err == noErr,
                       pressedID.signature == HotKeyManager.signature,
@@ -61,12 +68,24 @@ public final class HotKeyManager {
                 DispatchQueue.main.async { self?.handler?() }
                 return noErr
             },
-            1, &eventType, nil, &eventHandlerRef
+            1, &eventType, nil, &newHandlerRef
         )
-        guard installResult == noErr else {
-            unregister()
+        guard installResult == noErr, newHandlerRef != nil else {
+            if let newHotKeyRef { UnregisterEventHotKey(newHotKeyRef) }
             return false
         }
+
+        // New registration succeeded: swap it in and tear the old
+        // one down.
+        if let oldHotKeyRef = hotKeyRef {
+            UnregisterEventHotKey(oldHotKeyRef)
+        }
+        if let oldHandlerRef = eventHandlerRef {
+            RemoveEventHandler(oldHandlerRef)
+        }
+        self.hotKeyRef = newHotKeyRef
+        self.eventHandlerRef = newHandlerRef
+        self.handler = handler
         return true
     }
 
@@ -81,13 +100,16 @@ public final class HotKeyManager {
         }
     }
 
-    /// Convert ClipLensCore modifier bits to Carbon `EventModifiers`.
+    /// Convert ClipLensCore modifier bits to Carbon `EventModifiers`
+    /// (`UInt16`, not `UInt32`). The Carbon overlay exposes the
+    /// individual modifier flags as `Int` constants, so set the raw
+    /// bits directly instead of relying on their types.
     private func carbonModifiers(from modifiers: UInt32) -> EventModifiers {
-        var result: EventModifiers = 0
-        if modifiers & 0x0001 != 0 { result |= controlKey }
-        if modifiers & 0x0008 != 0 { result |= optionKey }
-        if modifiers & 0x0020 != 0 { result |= shiftKey }
-        if modifiers & 0x0040 != 0 { result |= cmdKey }
+        var result: EventModifiers = EventModifiers(rawValue: 0)
+        if modifiers & 0x0001 != 0 { result.insert(EventModifiers(rawValue: 0x0001)) } // controlKey
+        if modifiers & 0x0008 != 0 { result.insert(EventModifiers(rawValue: 0x0008)) } // optionKey
+        if modifiers & 0x0020 != 0 { result.insert(EventModifiers(rawValue: 0x0020)) } // shiftKey
+        if modifiers & 0x0040 != 0 { result.insert(EventModifiers(rawValue: 0x0040)) } // cmdKey
         return result
     }
 }
