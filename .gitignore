@@ -1,0 +1,23 @@
+# OpenCode / harness configuration — never commit
+opencode.json
+opencode.jsonc
+.opencode/
+
+# Build products
+.build/
+DerivedData/
+*.app/
+build/
+*.xcarchive
+
+# Swift / Xcode user state
+xcuserdata/
+*.xcodeproj/xcuserdata/
+*.swiftpm/
+
+# macOS
+.DS_Store
+
+# Editor / misc
+*.swp
+*~
