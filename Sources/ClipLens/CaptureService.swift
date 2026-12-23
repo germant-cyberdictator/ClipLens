@@ -27,7 +27,7 @@ public enum CaptureError: LocalizedError, Sendable {
 /// snapshot is taken per capture and a single `SCScreenshotManager`
 /// call grabs the frame; no persistent stream or recording is kept.
 /// The returned `CGImage` lives only in memory.
-public final class CaptureService: Sendable {
+@MainActor public final class CaptureService {
 
     public init() {}
 
@@ -61,11 +61,13 @@ public final class CaptureService: Sendable {
         configuration.height = Int((screen.frame.height * screen.backingScaleFactor).rounded())
         configuration.showsCursor = false
         configuration.capturesAudio = false
-        configuration.queueDepth = 1
+        let ownWindows = content.windows.filter {
+            $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier
+        }
 
         do {
             let image = try await SCScreenshotManager.captureImage(
-                contentFilter: SCContentFilter(display: display, excludingWindows: []),
+                contentFilter: SCContentFilter(display: display, excludingWindows: ownWindows),
                 configuration: configuration
             )
             return (image, screen)

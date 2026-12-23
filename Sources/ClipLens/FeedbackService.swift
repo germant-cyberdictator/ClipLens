@@ -27,6 +27,7 @@ import AppKit
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.dismissTask?.cancel()
+            self.pillWindow?.orderOut(nil)
 
             let panel = NSPanel(
                 contentRect: NSRect(x: 0, y: 0, width: 280, height: 40),
@@ -92,7 +93,7 @@ import AppKit
 
             self.pillWindow = panel
             self.dismissTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                try? await Task.sleep(nanoseconds: symbol == "checkmark.circle.fill" ? 1_000_000_000 : 4_000_000_000)
                 guard !Task.isCancelled else { return }
                 self?.dismissTask = nil
                 self?.pillWindow?.orderOut(nil)

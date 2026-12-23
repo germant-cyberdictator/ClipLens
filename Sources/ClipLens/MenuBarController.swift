@@ -10,6 +10,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     private let coordinator: AppCoordinator
     private let statusItem: NSStatusItem
+    private let lastResult = NSMenuItem()
     private var languageMenu: NSMenu?
     private var outputModeMenu: NSMenu?
 
@@ -33,6 +34,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
+
+        lastResult.isEnabled = false
+        lastResult.title = coordinator.lastStatus
+        menu.addItem(lastResult)
+        menu.addItem(.separator())
 
         let captureText = NSMenuItem(title: "Capture Text", action: #selector(captureText), keyEquivalent: "")
         captureText.image = NSImage(systemSymbolName: "text.viewfinder", accessibilityDescription: nil)
@@ -69,6 +75,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        menu.addItem(NSMenuItem(title: "Test OCR…", action: #selector(testOCR), keyEquivalent: ""))
         let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
         menu.addItem(settingsItem)
@@ -94,6 +101,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     public func menuNeedsUpdate(_ menu: NSMenu) { refreshMenu() }
 
     public func refreshMenu() {
+        lastResult.title = coordinator.lastStatus
         coordinator.refreshMenuState()
         if let languageMenu {
             languageMenu.removeAllItems()
@@ -130,6 +138,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     // MARK: - Actions
 
+    @objc private func testOCR() { coordinator.testOCR() }
     @objc private func captureText() { coordinator.captureText() }
     @objc private func captureCode() { coordinator.captureCode() }
 

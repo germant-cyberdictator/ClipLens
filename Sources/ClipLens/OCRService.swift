@@ -1,6 +1,7 @@
 import Foundation
 import Vision
 import CoreGraphics
+import CoreText
 import ClipLensCore
 
 /// The single entry point for text recognition.
@@ -110,6 +111,24 @@ public final class OCRService: Sendable {
 
     public init(engine: OCREngine) {
         self.engine = engine
+    }
+
+    func selfTest() async throws -> Bool {
+        let sample = "ClipLens 12345"
+        guard let ctx = CGContext(data: nil, width: 900, height: 160, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw OCRError.requestFailed("Unable to draw test sample") }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 900, height: 160))
+        ctx.textPosition = CGPoint(x: 40, y: 50)
+        let font = CTFontCreateWithName("Menlo" as CFString, 64, nil)
+        let string = NSAttributedString(string: sample, attributes: [.init(kCTFontAttributeName as String): font])
+        CTLineDraw(CTLineCreateWithAttributedString(string), ctx)
+        guard let image = ctx.makeImage() else { throw OCRError.requestFailed("No test image") }
+        let result = try await recognizeText(image: image, language: .english,
+                                             mode: .code, availableLanguages: [.english])
+        return result == sample
     }
 
     public func recognizeText(

@@ -6,9 +6,8 @@ import ClipLensCore
 /// selection. Draws a subtle dim outside the selection, a refined
 /// border inside it, and (optionally) the current dimensions.
 ///
-/// The overlay is borderless, non-activating, ignores mouse events
-/// except its own view, and never becomes key — so the previously
-/// focused app keeps focus throughout.
+/// A thin visible tint makes the entire drag surface hit-testable.
+/// The coordinator restores the previous application after dismissal.
 public final class SelectionOverlay: NSWindow {
 
     /// Called once when the user releases the mouse with a non-empty
@@ -23,7 +22,9 @@ public final class SelectionOverlay: NSWindow {
     private var currentRect: CGRect?
 
     private lazy var view: SelectionView = {
-        let view = SelectionView()
+        let view = SelectionView(frame: CGRect(origin: .zero, size: frame.size))
+        view.autoresizingMask = [.width, .height]
+        view.onCancel = { [weak self] in self?.finishCancelled() }
         view.onMouseDown = { [weak self] point in self?.beginDrag(at: point) }
         view.onMouseDragged = { [weak self] point in self?.updateDrag(to: point) }
         view.onMouseUp = { [weak self] point in self?.endDrag(at: point) }
@@ -40,11 +41,12 @@ public final class SelectionOverlay: NSWindow {
         )
         level = .screenSaver
         isOpaque = false
-        backgroundColor = .clear
+        backgroundColor = NSColor.black.withAlphaComponent(0.025)
         ignoresMouseEvents = false
         hasShadow = false
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         contentView = view
+        makeFirstResponder(view)
     }
 
     /// Borderless windows do not become key by default, which would
@@ -111,6 +113,10 @@ public final class SelectionOverlay: NSWindow {
 /// local coordinate space and forwards them to the overlay.
 private final class SelectionView: NSView {
 
+    var onCancel: (() -> Void)?
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
+
     var onMouseDown: ((CGPoint) -> Void)?
     var onMouseDragged: ((CGPoint) -> Void)?
     var onMouseUp: ((CGPoint) -> Void)?
@@ -123,20 +129,19 @@ private final class SelectionView: NSView {
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
 
     override func mouseDown(with event: NSEvent) {
-        onMouseDown?(convert(event.locationInWindow, to: self))
+        onMouseDown?(convert(event.locationInWindow, from: nil))
     }
 
     override func mouseDragged(with event: NSEvent) {
-        onMouseDragged?(convert(event.locationInWindow, to: self))
+        onMouseDragged?(convert(event.locationInWindow, from: nil))
     }
 
     override func mouseUp(with event: NSEvent) {
-        onMouseUp?(convert(event.locationInWindow, to: self))
+        onMouseUp?(convert(event.locationInWindow, from: nil))
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        // Right-click cancels, same as Escape.
-        onMouseUp?(convert(event.locationInWindow, to: self))
+        onCancel?()
     }
 
     func setSelection(_ rect: CGRect?, showDimensions: Bool) {
@@ -146,7 +151,11 @@ private final class SelectionView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let selection, !selection.isEmpty else { return }
+        guard let selection, !selection.isEmpty else {
+            NSColor.black.withAlphaComponent(0.12).setFill()
+            bounds.fill()
+            return
+        }
         // Dim everything outside the selection by filling the full
         // bounds and punching out the selection with an even-odd fill.
         let dim = NSColor.black.withAlphaComponent(0.25)

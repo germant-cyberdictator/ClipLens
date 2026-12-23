@@ -29,6 +29,33 @@ public final class AppCoordinator: NSObject {
     private var availableLanguages: [RecognitionLanguage] = [.auto, .english, .hebrew]
     private var overlays: [SelectionOverlay] = []
     private var isBusy = false
+    private(set) var lastStatus = "Ready · 1.0.1"
+
+    private func fail(_ reason: String) {
+        lastStatus = reason
+        feedbackService.showFailure(reason)
+    }
+
+    /// No screen access, clipboard changes or image files.
+    func testOCR() {
+        guard !isBusy else { return }
+        isBusy = true
+        lastStatus = "Testing Vision…"
+        Task { @MainActor in
+            defer { isBusy = false }
+            let passed: Bool
+            do {
+                passed = try await ocrService.selfTest()
+                lastStatus = passed ? "Vision test passed" : "Vision test read the sample incorrectly"
+            } catch {
+                lastStatus = "Vision test failed · " + error.localizedDescription
+            }
+            let alert = NSAlert()
+            alert.messageText = lastStatus
+            alert.informativeText = "This test reads a generated English sample. It does not capture the screen or change the clipboard."
+            alert.runModal()
+        }
+    }
     /// The app that was frontmost before the overlay appeared, so
     /// focus can be restored when the capture cycle ends.
     private var previouslyFocusedApp: NSRunningApplication?
@@ -140,6 +167,7 @@ public final class AppCoordinator: NSObject {
             // the System Settings page.
             if !permissionService.requestScreenRecording()
                 || !permissionService.isScreenRecordingGranted {
+                lastStatus = "Screen Recording access required"
                 showPermissionPrompt()
                 return
             }
@@ -149,6 +177,7 @@ public final class AppCoordinator: NSObject {
 
     private func showOverlays() {
         isBusy = true
+        lastStatus = "Waiting for selection"
         previouslyFocusedApp = NSWorkspace.shared.frontmostApplication
         overlays = NSScreen.screens.map { screen in
             let overlay = SelectionOverlay(frame: screen.frame, showDimensions: settings.showDimensions)
@@ -168,6 +197,7 @@ public final class AppCoordinator: NSObject {
     }
 
     private func handleSelection(_ selection: PointRect, in screen: NSScreen) {
+        lastStatus = "Capturing selection…"
         hideOverlays()
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -192,13 +222,14 @@ public final class AppCoordinator: NSObject {
                     ),
                     imagePixelSize: (width: CGFloat(image.width), height: CGFloat(image.height))
                 ) else {
-                    feedbackService.showFailure("Selection was outside the captured display.")
+                    fail("Selection was outside the captured display.")
                     return
                 }
                 guard let cropped = Self.cropImage(image, crop: crop) else {
-                    feedbackService.showFailure("Could not crop the selection.")
+                    fail("Could not crop the selection.")
                     return
                 }
+                lastStatus = "Recognizing text…"
                 let text = try await ocrService.recognizeText(
                     image: cropped,
                     language: settings.recognitionLanguage,
@@ -206,15 +237,19 @@ public final class AppCoordinator: NSObject {
                     availableLanguages: availableLanguages
                 )
                 if clipboardService.copy(text) {
+                    lastStatus = "Copied " + String(text.count) + " characters"
                     feedbackService.showCopied(characterCount: text.count)
+                } else {
+                    fail("Clipboard write failed")
                 }
             } catch {
-                feedbackService.showFailure(error.localizedDescription)
+                fail(error.localizedDescription)
             }
         }
     }
 
     private func handleCancel() {
+        lastStatus = "Selection cancelled"
         hideOverlays()
         isBusy = false
         restorePreviousFocus()
