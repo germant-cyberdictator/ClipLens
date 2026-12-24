@@ -170,7 +170,10 @@ public final class AppCoordinator: NSObject {
     // MARK: - Capture cycle
 
     private func startCapture(mode: OutputMode) {
-        guard !isBusy else { return }
+        guard !isBusy else {
+            ClipLensDiagnostics.captureRejected("busy")
+            return
+        }
         // Capture Code forces `.code` for this run; Capture Text uses
         // the user's saved output mode. Neither clobbers the saved
         // preference.
@@ -183,17 +186,31 @@ public final class AppCoordinator: NSObject {
             if !permissionService.requestScreenRecording()
                 || !permissionService.isScreenRecordingGranted {
                 lastStatus = "Screen Recording access required"
+                ClipLensDiagnostics.captureRejected("permission denied")
                 showPermissionPrompt()
                 return
             }
         }
+        ClipLensDiagnostics.captureAccepted()
         showOverlays()
     }
 
     private func showOverlays() {
+        guard !NSScreen.screens.isEmpty else {
+            // No overlay can ever complete or cancel this cycle, so
+            // leave `isBusy` untouched instead of wedging every
+            // future capture behind it.
+            lastStatus = "No display available"
+            ClipLensDiagnostics.captureRejected("no display")
+            return
+        }
         isBusy = true
         lastStatus = "Waiting for selection"
         previouslyFocusedApp = NSWorkspace.shared.frontmostApplication
+        // Activate before ordering or keying anything: a borderless
+        // window on an inactive LSUIElement app does not reliably
+        // become key, which left the overlay deaf to Escape.
+        NSApp.activate(ignoringOtherApps: true)
         overlays = NSScreen.screens.map { screen in
             let overlay = SelectionOverlay(frame: screen.frame, showDimensions: settings.showDimensions)
             overlay.onSelection = { [weak self] selection in
@@ -202,16 +219,16 @@ public final class AppCoordinator: NSObject {
             overlay.onCancel = { [weak self] in
                 self?.handleCancel()
             }
+            overlay.onMouseDown = { ClipLensDiagnostics.overlayMouseDownReceived() }
             overlay.makeKeyAndOrderFront(nil)
             return overlay
         }
-        if let first = overlays.first {
-            NSApp.activate(ignoringOtherApps: true)
-            first.makeKey()
-        }
+        overlays.first?.makeKey()
+        ClipLensDiagnostics.overlayPresented(displayCount: overlays.count)
     }
 
     private func handleSelection(_ selection: PointRect, in screen: NSScreen) {
+        ClipLensDiagnostics.selectionCompleted()
         lastStatus = "Capturing selection…"
         hideOverlays()
         Task { @MainActor [weak self] in
@@ -219,6 +236,7 @@ public final class AppCoordinator: NSObject {
             defer {
                 self.isBusy = false
                 self.restorePreviousFocus()
+                ClipLensDiagnostics.captureReturnedToIdle()
             }
             do {
                 let (image, _) = try await captureService.capture(screen: screen)
@@ -264,10 +282,12 @@ public final class AppCoordinator: NSObject {
     }
 
     private func handleCancel() {
+        ClipLensDiagnostics.selectionCancelled()
         lastStatus = "Selection cancelled"
         hideOverlays()
         isBusy = false
         restorePreviousFocus()
+        ClipLensDiagnostics.captureReturnedToIdle()
         // Previous clipboard is untouched on cancellation.
     }
 
@@ -309,7 +329,13 @@ public final class AppCoordinator: NSObject {
 
     private func registerHotKey() {
         hotKeyManager.onPress = { [weak self] in
-            guard NSApp.modalWindow == nil else { return }
+            guard NSApp.modalWindow == nil else {
+                // A ClipLens alert or shortcut prompt is up; a capture
+                // started now would stack modals. Report it instead of
+                // silently dropping the press.
+                ClipLensDiagnostics.captureRejected("modal session active")
+                return
+            }
             self?.captureText()
         }
         if !hotKeyManager.register(keyCode: settings.shortcutKeyCode, modifiers: settings.shortcutModifiers) {

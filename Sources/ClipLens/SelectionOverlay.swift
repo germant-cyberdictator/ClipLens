@@ -16,6 +16,9 @@ public final class SelectionOverlay: NSWindow {
     /// Called when the user presses Escape or releases with an
     /// empty selection.
     public var onCancel: (() -> Void)?
+    /// Called when the user presses the mouse down to start a drag.
+    /// Diagnostic only; carries no coordinates.
+    public var onMouseDown: (() -> Void)?
 
     private let showDimensions: Bool
     private var startPoint: CGPoint?
@@ -46,7 +49,6 @@ public final class SelectionOverlay: NSWindow {
         hasShadow = false
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         contentView = view
-        makeFirstResponder(view)
     }
 
     /// Borderless windows do not become key by default, which would
@@ -54,12 +56,30 @@ public final class SelectionOverlay: NSWindow {
     public override var canBecomeKey: Bool { true }
     public override var canBecomeMain: Bool { false }
 
+    /// Set the first responder only once the window is actually key.
+    /// Calling `makeFirstResponder` in `init` (before ordering) is
+    /// unreliable and left Escape handling dead on some launches.
+    public override func makeKeyAndOrderFront(_ sender: Any?) {
+        super.makeKeyAndOrderFront(sender)
+        if isKeyWindow {
+            makeFirstResponder(view)
+        }
+    }
+
+    public override func makeKey() {
+        super.makeKey()
+        if isKeyWindow {
+            makeFirstResponder(view)
+        }
+    }
+
     // MARK: - Drag lifecycle
 
     private func beginDrag(at point: CGPoint) {
         startPoint = point
         currentRect = CGRect(origin: point, size: .zero)
         view.setSelection(nil, showDimensions: showDimensions)
+        onMouseDown?()
     }
 
     private func updateDrag(to point: CGPoint) {

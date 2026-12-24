@@ -26,10 +26,16 @@ final class HotKeyManager {
             guard let context, let event else { return OSStatus(eventNotHandledErr) }
             let owner = Unmanaged<HotKeyManager>.fromOpaque(context).takeUnretainedValue()
             var key = EventHotKeyID()
+            // Classic form: pass the destination buffer as the data
+            // argument. The trailing-ioData overload can leave `key`
+            // zeroed when `data` is nil, which made the signature/id
+            // guard below fail and silently swallow every hotkey.
             let status = GetEventParameter(event, EventParamName(kEventParamDirectObject),
-                EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &key)
+                EventParamType(typeEventHotKeyID), &key,
+                MemoryLayout<EventHotKeyID>.size, nil)
             guard status == noErr, key.signature == HotKeyManager.signature,
                   key.id == owner.sequence else { return OSStatus(eventNotHandledErr) }
+            ClipLensDiagnostics.shortcutCallbackReceived()
             DispatchQueue.main.async { [weak owner] in owner?.onPress?() }
             return noErr
         }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &listener)
@@ -38,10 +44,14 @@ final class HotKeyManager {
     func register(keyCode: UInt32, modifiers: UInt32) -> Bool {
         precondition(Thread.isMainThread)
         failure = nil
-        if binding?.key == keyCode, binding?.mods == modifiers { return true }
+        if binding?.key == keyCode, binding?.mods == modifiers {
+            ClipLensDiagnostics.shortcutRegistered()
+            return true
+        }
         let status = listen()
         guard status == noErr else {
             failure = "Could not start the shortcut handler (\(status))."
+            ClipLensDiagnostics.shortcutRegistrationFailed(failure ?? "unknown")
             return false
         }
         var flags: UInt32 = 0
@@ -50,6 +60,7 @@ final class HotKeyManager {
         if modifiers & ClipLensSettings.modifierCommand != 0 { flags |= UInt32(cmdKey) }
         guard flags != 0 else {
             failure = "Include Control, Option or Command."
+            ClipLensDiagnostics.shortcutRegistrationFailed(failure ?? "unknown")
             return false
         }
         if modifiers & ClipLensSettings.modifierShift != 0 { flags |= UInt32(shiftKey) }
@@ -62,12 +73,14 @@ final class HotKeyManager {
             failure = result == OSStatus(eventHotKeyExistsErr)
                 ? "Shortcut in use. Try another combination."
                 : "Shortcut registration failed (\(result))."
+            ClipLensDiagnostics.shortcutRegistrationFailed(failure ?? "unknown")
             return false
         }
         if let ref { UnregisterEventHotKey(ref) }
         ref = candidate
         sequence = next
         binding = (keyCode, modifiers)
+        ClipLensDiagnostics.shortcutRegistered()
         return true
     }
 }
