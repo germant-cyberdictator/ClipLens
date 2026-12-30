@@ -1,32 +1,24 @@
-import Foundation
 import AppKit
+import CoreGraphics
 
-/// Screen Recording permission handling.
-///
-/// macOS gates screen capture behind the Screen Recording privacy
-/// toggle. ClipLens checks before capturing and, when denied, shows
-/// an explanation with a button that opens the right System Settings
-/// page. No administrator privileges are involved.
-public final class PermissionService: Sendable {
+/// The Screen Recording permission. macOS requires it for any app that reads
+/// pixels of other apps, even for a single picture.
+enum PermissionService {
 
-    public init() {}
+    /// Checking never shows a prompt. A running app may keep seeing "no" until
+    /// it is opened again after the user has allowed it.
+    static var isGranted: Bool { CGPreflightScreenCaptureAccess() }
 
-    /// Whether screen capture is currently permitted. Checking does
-    /// not prompt; the prompt appears only when a capture is attempted.
-    public var isScreenRecordingGranted: Bool {
-        CGPreflightScreenCaptureAccess()
+    /// Shows the system prompt the first time, and makes ClipLens appear in
+    /// the list in System Settings.
+    static func request() {
+        _ = CGRequestScreenCaptureAccess()
     }
 
-    /// Request permission (triggers the system prompt when needed).
-    /// Returns the resulting grant state.
-    @discardableResult
-    public func requestScreenRecording() -> Bool {
-        CGRequestScreenCaptureAccess()
-    }
-
-    /// Open the Screen Recording page in System Settings.
-    public func openScreenRecordingSettings() {
-        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
-        NSWorkspace.shared.open(url)
+    /// Opens that list. Asking first makes sure that ClipLens is in it.
+    @MainActor static func openSystemSettings() {
+        request()
+        let page = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        if let url = URL(string: page) { NSWorkspace.shared.open(url) }
     }
 }

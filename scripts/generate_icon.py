@@ -1,116 +1,120 @@
 #!/usr/bin/env python3
-"""Generate the ClipLens app icon.
-
-Draws an original "lens over text lines" mark with Pillow and emits
-an .icns-compatible PNG set. Run on the Mac:
+"""Draws the app icon and writes ClipLens/ClipLens.icns.
 
     python3 scripts/generate_icon.py
-    iconutil -c icns ClipLens.iconset -o ClipLens/ClipLens.icns
 
-Falls back to a pure-stdlib PNG writer if Pillow is unavailable so
-the icon can always be regenerated.
+Needs only Python itself. The result is part of the repository, so this has to
+run again only after changing the drawing. Shapes are described on a canvas of
+1024 by 1024 units with the origin in the top left corner.
 """
 
-from __future__ import annotations
-
+import math
 import struct
 import zlib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-ICONSET = ROOT / "ClipLens.iconset"
-ICONSET.mkdir(exist_ok=True)
+OUTPUT = Path(__file__).resolve().parent.parent / "ClipLens" / "ClipLens.icns"
 
-# Icon sizes required by iconutil for macOS.
-SIZES = [(16, 1), (16, 2), (32, 1), (32, 2), (128, 1), (128, 2), (256, 1), (256, 2), (512, 1), (512, 2)]
+# Entry in the icon file and its size in pixels.
+ENTRIES = [
+    (b"icp4", 16), (b"icp5", 32), (b"ic07", 128), (b"ic08", 256), (b"ic09", 512),
+    (b"ic11", 32), (b"ic12", 64), (b"ic13", 256), (b"ic14", 512), (b"ic10", 1024),
+]
 
+TILE_TOP, TILE_BOTTOM = (92, 155, 255), (28, 62, 172)
+GLASS_TOP, GLASS_BOTTOM = (46, 98, 214), (22, 50, 146)
+WHITE, HIGHLIGHT = (255, 255, 255), (255, 210, 84)
 
-def _write_png(path: Path, pixels: bytes, width: int, height: int) -> None:
-    """Minimal RGBA PNG writer (no dependencies)."""
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
-
-    raw = b"".join(b"\x00" + pixels[y * width * 4:(y + 1) * width * 4] for y in range(height))
-    png = b"\x89PNG\r\n\x1a\n"
-    png += chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
-    png += chunk(b"IDAT", zlib.compress(raw, level=9))
-    png += chunk(b"IEND", b"")
-    path.write_bytes(png)
+# Lines of text: top edge and right end. All start at the same left edge.
+LINES = [(270, 740), (382, 640), (494, 676), (606, 604)]
+LINE_LEFT, LINE_HEIGHT = 226, 46
+LENS_X, LENS_Y, LENS_RADIUS, LENS_RING, ZOOM = 600, 573, 232, 44, 1.5
 
 
-def _draw(size: int) -> bytes:
-    """Render the lens-over-text mark into an RGBA pixel buffer."""
-    px = bytearray(size * size * 4)
+# Signed distances: negative inside a shape, positive outside.
 
-    def set_px(x: int, y: int, r: int, g: int, b: int, a: int = 255) -> None:
-        if 0 <= x < size and 0 <= y < size:
-            i = (y * size + x) * 4
-            px[i:i + 4] = bytes((r, g, b, a))
-
-    # Rounded-square background: deep blue gradient.
-    margin = size // 20
-    radius = size // 6
-    for y in range(size):
-        for x in range(size):
-            if x < margin or x >= size - margin or y < margin or y >= size - margin:
-                continue
-            # Corner rounding.
-            cx = min(max(x, margin + radius), size - margin - radius - 1)
-            cy = min(max(y, margin + radius), size - margin - radius - 1)
-            if (x - cx) ** 2 + (y - cy) ** 2 > radius * radius:
-                continue
-            t = y / max(1, size - 1)
-            r = int(30 + 30 * t)
-            g = int(90 + 40 * t)
-            b = int(190 + 40 * t)
-            set_px(x, y, r, g, b)
-
-    # Text lines (white, rounded).
-    line_color = (255, 255, 255)
-    line_h = max(2, size // 22)
-    line_gap = size // 9
-    top = size // 4
-    for i, frac in enumerate((0.62, 0.45, 0.52)):
-        y0 = top + i * (line_h + line_gap)
-        x0 = size // 4
-        x1 = int(size * frac)
-        for y in range(y0, min(y0 + line_h, size)):
-            for x in range(x0, min(x1, size)):
-                set_px(x, y, *line_color)
-
-    # Lens ring centered slightly right of the text block.
-    cx, cy = int(size * 0.62), int(size * 0.5)
-    ring_r = int(size * 0.30)
-    ring_t = max(2, size // 28)
-    for y in range(size):
-        for x in range(size):
-            d = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
-            if ring_r - ring_t <= d <= ring_r:
-                set_px(x, y, 255, 255, 255)
-            elif d < ring_r - ring_t:
-                # Glass tint.
-                set_px(x, y, 255, 255, 255, 40)
-
-    # Lens handle.
-    handle_w = max(2, size // 18)
-    for i in range(ring_r - ring_t, ring_r + ring_t + int(size * 0.16)):
-        x = cx + int(i * 0.707)
-        y = cy + int(i * 0.707)
-        for dx in range(-handle_w // 2, handle_w // 2 + 1):
-            for dy in range(-handle_w // 2, handle_w // 2 + 1):
-                set_px(x + dx, y + dy, 255, 255, 255)
-
-    return bytes(px)
+def rounded_box(x, y, left, top, right, bottom, radius):
+    dx = abs(x - (left + right) / 2) - (right - left) / 2 + radius
+    dy = abs(y - (top + bottom) / 2) - (bottom - top) / 2 + radius
+    return math.hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - radius
 
 
-def main() -> None:
-    for points, scale in SIZES:
-        size = points * scale
-        name = f"icon_{points}x{points}{'@2x' if scale == 2 else ''}.png"
-        _write_png(ICONSET / name, _draw(size), size, size)
-        print(f"wrote {ICONSET / name} ({size}x{size})")
-    print("\nNext: iconutil -c icns ClipLens.iconset -o ClipLens/ClipLens.icns")
+def segment(x, y, x1, y1, x2, y2, width):
+    dx, dy = x2 - x1, y2 - y1
+    along = max(0, min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)))
+    return math.hypot(x - x1 - along * dx, y - y1 - along * dy) - width / 2
+
+
+def text(x, y):
+    return min(rounded_box(x, y, LINE_LEFT, top, right, top + LINE_HEIGHT, LINE_HEIGHT / 2) for top, right in LINES)
+
+
+def blend(top, bottom, y):
+    share = max(0, min(1, (y - 100) / 824))
+    return tuple(a + (b - a) * share for a, b in zip(top, bottom))
+
+
+def color(x, y, unit):
+    """The color at one point. `unit` is the width of a pixel."""
+    red = green = blue = alpha = 0.0
+
+    def paint(rgb, opacity):
+        nonlocal red, green, blue, alpha
+        if opacity <= 0:
+            return
+        total = opacity + alpha * (1 - opacity)
+        red, green, blue = (
+            (new * opacity + old * alpha * (1 - opacity)) / total for new, old in zip(rgb, (red, green, blue)))
+        alpha = total
+
+    def inside(distance):
+        return max(0.0, min(1.0, 0.5 - distance / unit))
+
+    def shadow(distance, blur, strength):
+        return strength * max(0.0, min(1.0, 0.5 - distance / (2 * blur))) ** 2
+
+    paint((0, 0, 0), shadow(rounded_box(x, y - 14, 100, 100, 924, 924, 186), 34, 0.5))
+    tile = inside(rounded_box(x, y, 100, 100, 924, 924, 186))
+    if tile == 0:
+        return red, green, blue, alpha
+
+    paint(blend(TILE_TOP, TILE_BOTTOM, y), tile)
+    paint(WHITE, tile * 0.62 * inside(text(x, y)))
+
+    lens = math.hypot(x - LENS_X, y - LENS_Y) - LENS_RADIUS
+    end = LENS_RADIUS / math.sqrt(2)
+    handle = segment(x, y, LENS_X + end, LENS_Y + end, LENS_X + end + 70, LENS_Y + end + 70, 78)
+    paint((8, 20, 70), tile * shadow(min(lens, handle) - 6, 30, 0.8))
+    paint(WHITE, tile * inside(min(lens, handle)))
+    # Behind the glass the same text appears larger.
+    glass = inside(lens + LENS_RING)
+    paint(blend(GLASS_TOP, GLASS_BOTTOM, y), glass)
+    larger = ZOOM * text(LENS_X + (x - LENS_X) / ZOOM, LENS_Y + (y - LENS_Y) / ZOOM)
+    paint(HIGHLIGHT, glass * inside(larger))
+    return red, green, blue, alpha
+
+
+def png(size):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    unit = 1024 / size
+    rows = bytearray()
+    for row in range(size):
+        rows.append(0)
+        for column in range(size):
+            red, green, blue, alpha = color((column + 0.5) * unit, (row + 0.5) * unit, unit)
+            rows += bytes(round(value) for value in (red, green, blue, alpha * 255))
+    header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(rows), 9))
+            + chunk(b"IEND", b""))
+
+
+def main():
+    pictures = {size: png(size) for size in sorted({size for _, size in ENTRIES})}
+    entries = b"".join(kind + struct.pack(">I", len(pictures[size]) + 8) + pictures[size] for kind, size in ENTRIES)
+    OUTPUT.write_bytes(b"icns" + struct.pack(">I", len(entries) + 8) + entries)
+    print(f"Wrote {OUTPUT}")
 
 
 if __name__ == "__main__":

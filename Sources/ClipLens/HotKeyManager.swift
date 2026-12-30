@@ -1,86 +1,117 @@
-import AppKit
 import Carbon
 import ClipLensCore
+import Foundation
 
-/// One Carbon event handler for the application's lifetime. Swap only the key.
+enum HotKeyAction: Hashable {
+    case captureText
+    case captureCode
+    /// Escape, only while a selection is on screen.
+    case cancelSelection
+}
+
+enum HotKeyError: LocalizedError {
+    case taken
+    case refused(OSStatus)
+
+    var errorDescription: String? {
+        switch self {
+        case .taken: return "Another app is using it."
+        case .refused(let status): return "macOS refused it (error \(status))."
+        }
+    }
+}
+
+/// "CLNS", tells this app's hot keys apart from others.
+private let signature: OSType = 0x434C_4E53
+
+/// System-wide shortcuts.
+///
+/// Carbon hot keys are the only way to get these without Accessibility
+/// access. macOS delivers them no matter which app is active.
+@MainActor
 final class HotKeyManager {
-    private var ref: EventHotKeyRef?
-    private var listener: EventHandlerRef?
-    private var binding: (key: UInt32, mods: UInt32)?
-    private var sequence: UInt32 = 0
-    private static let signature: OSType = 0x434C4E53
-    var onPress: (() -> Void)?
-    private(set) var failure: String?
-    var isRegistered: Bool { ref != nil }
-
-    deinit {
-        if let ref { UnregisterEventHotKey(ref) }
-        if let listener { RemoveEventHandler(listener) }
+    private struct Registration {
+        let id: UInt32
+        let shortcut: Shortcut
+        let reference: EventHotKeyRef
     }
 
-    private func listen() -> OSStatus {
-        if listener != nil { return noErr }
-        var type = EventTypeSpec(eventClass: UInt32(kEventClassKeyboard),
-                                 eventKind: UInt32(kEventHotKeyPressed))
-        return InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
-            guard let context, let event else { return OSStatus(eventNotHandledErr) }
-            let owner = Unmanaged<HotKeyManager>.fromOpaque(context).takeUnretainedValue()
-            var key = EventHotKeyID()
-            // Classic form: pass the destination buffer as the data
-            // argument. The trailing-ioData overload can leave `key`
-            // zeroed when `data` is nil, which made the signature/id
-            // guard below fail and silently swallow every hotkey.
-            let status = GetEventParameter(event, EventParamName(kEventParamDirectObject),
-                EventParamType(typeEventHotKeyID), &key,
-                MemoryLayout<EventHotKeyID>.size, nil)
-            guard status == noErr, key.signature == HotKeyManager.signature,
-                  key.id == owner.sequence else { return OSStatus(eventNotHandledErr) }
-            ClipLensDiagnostics.shortcutCallbackReceived()
-            DispatchQueue.main.async { [weak owner] in owner?.onPress?() }
-            return noErr
-        }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &listener)
+    var onPress: (HotKeyAction) -> Void = { _ in }
+
+    private var registrations: [HotKeyAction: Registration] = [:]
+    private var lastID: UInt32 = 0
+    private var eventHandler: EventHandlerRef?
+
+    /// Makes `shortcut` trigger `action`. When this fails, the shortcut that
+    /// triggered it before keeps working.
+    func register(_ shortcut: Shortcut, for action: HotKeyAction) throws {
+        guard registrations[action]?.shortcut != shortcut else { return }
+        try installEventHandler()
+
+        lastID += 1
+        var reference: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            shortcut.keyCode, shortcut.carbonModifiers,
+            EventHotKeyID(signature: signature, id: lastID),
+            GetEventDispatcherTarget(), OptionBits(kEventHotKeyExclusive), &reference)
+        guard status == noErr, let reference else {
+            throw status == OSStatus(eventHotKeyExistsErr) ? HotKeyError.taken : HotKeyError.refused(status)
+        }
+        unregister(action)
+        registrations[action] = Registration(id: lastID, shortcut: shortcut, reference: reference)
     }
 
-    func register(keyCode: UInt32, modifiers: UInt32) -> Bool {
-        precondition(Thread.isMainThread)
-        failure = nil
-        if binding?.key == keyCode, binding?.mods == modifiers {
-            ClipLensDiagnostics.shortcutRegistered()
-            return true
+    func unregister(_ action: HotKeyAction) {
+        if let registration = registrations.removeValue(forKey: action) {
+            UnregisterEventHotKey(registration.reference)
         }
-        let status = listen()
-        guard status == noErr else {
-            failure = "Could not start the shortcut handler (\(status))."
-            ClipLensDiagnostics.shortcutRegistrationFailed(failure ?? "unknown")
-            return false
-        }
-        var flags: UInt32 = 0
-        if modifiers & ClipLensSettings.modifierControl != 0 { flags |= UInt32(controlKey) }
-        if modifiers & ClipLensSettings.modifierOption != 0 { flags |= UInt32(optionKey) }
-        if modifiers & ClipLensSettings.modifierCommand != 0 { flags |= UInt32(cmdKey) }
-        guard flags != 0 else {
-            failure = "Include Control, Option or Command."
-            ClipLensDiagnostics.shortcutRegistrationFailed(failure ?? "unknown")
-            return false
-        }
-        if modifiers & ClipLensSettings.modifierShift != 0 { flags |= UInt32(shiftKey) }
-        let next = sequence &+ 1
-        var candidate: EventHotKeyRef?
-        let result = RegisterEventHotKey(keyCode, flags,
-            EventHotKeyID(signature: Self.signature, id: next), GetApplicationEventTarget(),
-            UInt32(kEventHotKeyExclusive), &candidate)
-        guard result == noErr, let candidate else {
-            failure = result == OSStatus(eventHotKeyExistsErr)
-                ? "Shortcut in use. Try another combination."
-                : "Shortcut registration failed (\(result))."
-            ClipLensDiagnostics.shortcutRegistrationFailed(failure ?? "unknown")
-            return false
-        }
-        if let ref { UnregisterEventHotKey(ref) }
-        ref = candidate
-        sequence = next
-        binding = (keyCode, modifiers)
-        ClipLensDiagnostics.shortcutRegistered()
-        return true
     }
+
+    /// Whether macOS itself reacts to this combination, such as ⇧⌘4.
+    static func isUsedByMacOS(_ shortcut: Shortcut) -> Bool {
+        var list: Unmanaged<CFArray>?
+        guard CopySymbolicHotKeys(&list) == noErr,
+              let entries = list?.takeRetainedValue() as? [[String: Any]] else { return false }
+        return entries.contains { entry in
+            guard entry[kHISymbolicHotKeyEnabled] as? Bool == true,
+                  let keyCode = entry[kHISymbolicHotKeyCode] as? Int,
+                  let modifiers = entry[kHISymbolicHotKeyModifiers] as? Int else { return false }
+            return shortcut == Shortcut(keyCode: UInt32(truncatingIfNeeded: keyCode),
+                                        carbonModifiers: UInt32(truncatingIfNeeded: modifiers))
+        }
+    }
+
+    private func installEventHandler() throws {
+        guard eventHandler == nil else { return }
+        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        // The handler outlives every caller: this object exists as long as the app.
+        let status = InstallEventHandler(
+            GetEventDispatcherTarget(), handleHotKeyEvent, 1, &type,
+            Unmanaged.passUnretained(self).toOpaque(), &eventHandler)
+        guard status == noErr else { throw HotKeyError.refused(status) }
+    }
+
+    fileprivate func pressed(id: UInt32) {
+        // A key that was unregistered a moment ago can still have an event under way.
+        guard let action = registrations.first(where: { $0.value.id == id })?.key else { return }
+        onPress(action)
+    }
+}
+
+/// Carbon calls this on the main thread.
+private func handleHotKeyEvent(
+    _: EventHandlerCallRef?, event: EventRef?, context: UnsafeMutableRawPointer?
+) -> OSStatus {
+    guard let event, let context else { return OSStatus(eventNotHandledErr) }
+    var hotKey = EventHotKeyID()
+    let status = GetEventParameter(
+        event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+        MemoryLayout<EventHotKeyID>.size, nil, &hotKey)
+    guard status == noErr, hotKey.signature == signature else { return OSStatus(eventNotHandledErr) }
+
+    let id = hotKey.id
+    let manager = Unmanaged<HotKeyManager>.fromOpaque(context).takeUnretainedValue()
+    // Leave Carbon's handler first. Reacting may unregister this very key.
+    DispatchQueue.main.async { manager.pressed(id: id) }
+    return noErr
 }

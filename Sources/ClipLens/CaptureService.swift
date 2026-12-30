@@ -1,106 +1,92 @@
-import Foundation
-import AppKit
-import ScreenCaptureKit
-import CoreGraphics
 import ClipLensCore
+import CoreGraphics
+import Foundation
+import ScreenCaptureKit
+import os
 
-/// Errors surfaced by capture. The UI turns these into a quiet
-/// "nothing copied" state rather than an alert.
-public enum CaptureError: LocalizedError, Sendable {
-    case permissionDenied
-    case noDisplay
-    case captureFailed(String)
-
-    public var errorDescription: String? {
-        switch self {
-        case .permissionDenied:
-            return "Screen Recording permission is required to capture."
-        case .noDisplay:
-            return "No display was available for capture."
-        case .captureFailed(let message):
-            return "Capture failed: \(message)"
-        }
-    }
+/// The selected part of one display.
+struct ScreenRegion: Sendable {
+    let displayID: CGDirectDisplayID
+    let region: CaptureRegion
 }
 
-/// On-demand ScreenCaptureKit capture. A fresh `SCShareableContent`
-/// snapshot is taken per capture and a single `SCScreenshotManager`
-/// call grabs the frame; no persistent stream or recording is kept.
-/// The returned `CGImage` lives only in memory.
-@MainActor public final class CaptureService {
+/// A picture of the selected area. It only ever exists in memory.
+struct CapturedImage: @unchecked Sendable {
+    let image: CGImage
+    /// Pixels per point of the display it came from.
+    let scale: CGFloat
+}
 
-    public init() {}
+enum CaptureError: LocalizedError {
+    case displayGone
 
-    /// Capture the full display containing `globalPoint` (AppKit global
-    /// coordinates, bottom-left origin).
-    public func captureDisplay(at globalPoint: CGPoint) async throws -> (image: CGImage, display: NSScreen) {
-        guard let screen = Self.screen(containing: globalPoint) else {
-            throw CaptureError.noDisplay
-        }
-        return try await capture(screen: screen)
+    var errorDescription: String? { "The display is no longer connected." }
+}
+
+/// Takes one picture of the selected area with ScreenCaptureKit.
+@MainActor
+final class CaptureService {
+    private var prepared: Task<SCShareableContent, Error>?
+
+    /// Asks macOS which displays and apps there are, which takes a moment.
+    /// Doing it while the user is still dragging hides that delay.
+    func prepare() {
+        prepared = Task { try await SCShareableContent.current }
     }
 
-    public func capture(screen: NSScreen) async throws -> (image: CGImage, display: NSScreen) {
-        guard let displayID = screen.displayID else {
-            throw CaptureError.noDisplay
-        }
-        let content: SCShareableContent
+    func capture(_ target: ScreenRegion) async throws -> CapturedImage {
         do {
-            content = try await SCShareableContent.current
+            // Only the selected pixels, instead of a whole Retina display.
+            if let content = try await prepared?.value {
+                return try await picture(of: target, in: content, wholeDisplay: false)
+            }
         } catch {
-            throw Self.mapError(error)
+            if isDenied(error) { throw ScreenAccessDenied() }
+            diagnostics.error("Direct capture failed: \(error.localizedDescription, privacy: .public)")
         }
-        guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
-            throw CaptureError.noDisplay
+        try Task.checkCancellation()
+
+        // Displays may have changed since the selection appeared. Start over
+        // and take the long way: capture everything, then cut out the part.
+        do {
+            return try await picture(of: target, in: SCShareableContent.current, wholeDisplay: true)
+        } catch {
+            throw isDenied(error) ? ScreenAccessDenied() : error
         }
-        // The screenshot is captured at the display's native backing
-        // resolution by default; no pixel-size properties exist on
-        // SCStreamConfiguration for still captures.
+    }
+
+    private func isDenied(_ error: Error) -> Bool {
+        (error as? SCStreamError)?.code == .userDeclined
+    }
+
+    private func picture(
+        of target: ScreenRegion, in content: SCShareableContent, wholeDisplay: Bool
+    ) async throws -> CapturedImage {
+        guard let display = content.displays.first(where: { $0.displayID == target.displayID }) else {
+            throw CaptureError.displayGone
+        }
+        // The overlay may not have left the screen yet. Keeping ClipLens out
+        // of the picture makes sure that it never dims the text.
+        let ownProcess = ProcessInfo.processInfo.processIdentifier
+        let filter = SCContentFilter(
+            display: display, excludingApplications: content.applications.filter { $0.processID == ownProcess },
+            exceptingWindows: [])
+
+        let scale = target.region.scale
         let configuration = SCStreamConfiguration()
-        configuration.width = Int((screen.frame.width * screen.backingScaleFactor).rounded())
-        configuration.height = Int((screen.frame.height * screen.backingScaleFactor).rounded())
         configuration.showsCursor = false
-        configuration.capturesAudio = false
-        let ownWindows = content.windows.filter {
-            $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier
+        if wholeDisplay {
+            configuration.width = Int((CGFloat(display.width) * scale).rounded())
+            configuration.height = Int((CGFloat(display.height) * scale).rounded())
+        } else {
+            configuration.sourceRect = target.region.points
+            configuration.width = Int(target.region.pixels.width)
+            configuration.height = Int(target.region.pixels.height)
         }
 
-        do {
-            let image = try await SCScreenshotManager.captureImage(
-                contentFilter: SCContentFilter(display: display, excludingWindows: ownWindows),
-                configuration: configuration
-            )
-            return (image, screen)
-        } catch {
-            throw Self.mapError(error)
-        }
-    }
-
-    private static func mapError(_ error: Error) -> CaptureError {
-
-        // ScreenCaptureKit reports a missing Screen Recording grant
-        // as a CGError-domain error (kCGErrorScreenCaptureNotPermitted)
-        // or, on some revisions, as a ScreenCaptureKit domain error
-        // whose description mentions permission. Match defensively
-        // instead of trusting a single numeric code.
-        let description = error.localizedDescription.lowercased()
-        if description.contains("permission")
-            || description.contains("screen recording") {
-            return .permissionDenied
-        }
-        return .captureFailed(error.localizedDescription)
-    }
-
-    public static func screen(containing point: CGPoint) -> NSScreen? {
-        NSScreen.screens.first { $0.frame.contains(point) }
-            ?? NSScreen.main
-    }
-}
-
-private extension NSScreen {
-    /// The CGDirectDisplayID backing this screen.
-    var displayID: CGDirectDisplayID? {
-        let key = NSDeviceDescriptionKey("NSScreenNumber")
-        return deviceDescription[key] as? CGDirectDisplayID
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        guard wholeDisplay else { return CapturedImage(image: image, scale: scale) }
+        guard let part = image.cropping(to: target.region.pixels) else { throw CaptureError.displayGone }
+        return CapturedImage(image: part, scale: scale)
     }
 }

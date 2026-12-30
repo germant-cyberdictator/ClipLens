@@ -8,6 +8,7 @@ opencode.jsonc
 DerivedData/
 *.app/
 build/
+dist/
 *.xcarchive
 
 # Swift / Xcode user state

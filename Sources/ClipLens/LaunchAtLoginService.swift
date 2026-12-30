@@ -1,27 +1,25 @@
-import Foundation
 import ServiceManagement
 
-/// Launch-at-login via `SMAppService`, the modern replacement for
-/// login items. No helper apps, no shell scripts, no admin rights.
-public final class LaunchAtLoginService: Sendable {
+/// Opening ClipLens at login.
+///
+/// macOS keeps this setting and the user can change it in System Settings, so
+/// ClipLens always asks for the current state and never stores its own copy.
+enum LaunchAtLoginService {
 
-    public init() {}
+    static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
 
-    public var isEnabled: Bool {
-        SMAppService.mainApp.status == .enabled
+    /// The user has to allow it in System Settings before it takes effect.
+    static var needsApproval: Bool { SMAppService.mainApp.status == .requiresApproval }
+
+    static func setEnabled(_ isEnabled: Bool) throws {
+        if isEnabled {
+            try SMAppService.mainApp.register()
+        } else {
+            try SMAppService.mainApp.unregister()
+        }
     }
 
-    @discardableResult
-    public func setEnabled(_ enabled: Bool) -> Bool {
-        do {
-            if enabled {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
-            return true
-        } catch {
-            return false
-        }
+    static func openSystemSettings() {
+        SMAppService.openSystemSettingsLoginItems()
     }
 }

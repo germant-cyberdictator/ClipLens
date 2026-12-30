@@ -1,216 +1,261 @@
-import Foundation
 import AppKit
 import ClipLensCore
+import CoreGraphics
 
-/// One overlay window per display, shown while the user drags a
-/// selection. Draws a subtle dim outside the selection, a refined
-/// border inside it, and (optionally) the current dimensions.
+/// Dims every display and lets the user drag out an area on one of them.
 ///
-/// A thin visible tint makes the entire drag surface hit-testable.
-/// The coordinator restores the previous application after dismissal.
-public final class SelectionOverlay: NSWindow {
+/// ClipLens is not the active app when its shortcut is pressed, and macOS is
+/// free to refuse to activate it. So the overlay never needs that: its panels
+/// come to the front and take the mouse while the app below stays active,
+/// which also means that no focus has to be restored afterwards.
+@MainActor
+final class SelectionOverlay {
 
-    /// Called once when the user releases the mouse with a non-empty
-    /// selection, in the window's local coordinate space.
-    public var onSelection: ((PointRect) -> Void)?
-    /// Called when the user presses Escape or releases with an
-    /// empty selection.
-    public var onCancel: (() -> Void)?
-    /// Called when the user presses the mouse down to start a drag.
-    /// Diagnostic only; carries no coordinates.
-    public var onMouseDown: (() -> Void)?
+    var onSelect: (ScreenRegion) -> Void = { _ in }
+    var onCancel: () -> Void = {}
 
-    private let showDimensions: Bool
-    private var startPoint: CGPoint?
-    private var currentRect: CGRect?
+    private var panels: [SelectionPanel] = []
 
-    private lazy var view: SelectionView = {
-        let view = SelectionView(frame: CGRect(origin: .zero, size: frame.size))
-        view.autoresizingMask = [.width, .height]
-        view.onCancel = { [weak self] in self?.finishCancelled() }
-        view.onMouseDown = { [weak self] point in self?.beginDrag(at: point) }
-        view.onMouseDragged = { [weak self] point in self?.updateDrag(to: point) }
-        view.onMouseUp = { [weak self] point in self?.endDrag(at: point) }
-        return view
-    }()
+    /// Returns false when no display is connected.
+    func show(hint: String, showsSize: Bool) -> Bool {
+        hide()
+        let screens = NSScreen.screens
+        let pointer = NSEvent.mouseLocation
+        let current = OverlayLayout.displayIndex(at: pointer, frames: screens.map(\.frame)) ?? 0
 
-    public init(frame: CGRect, showDimensions: Bool) {
-        self.showDimensions = showDimensions
-        super.init(
-            contentRect: frame,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        level = .screenSaver
-        isOpaque = false
-        backgroundColor = NSColor.black.withAlphaComponent(0.025)
-        ignoresMouseEvents = false
-        hasShadow = false
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
-        contentView = view
-    }
+        for (index, screen) in screens.enumerated() {
+            guard let displayID = screen.displayID else { continue }
+            let frame = screen.frame
+            let scale = screen.backingScaleFactor
+            let view = SelectionView(size: frame.size, hint: hint, showsSize: showsSize)
+            view.onCancel = { [weak self] in self?.onCancel() }
+            view.onSelect = { [weak self] rect in
+                let selection = rect.offsetBy(dx: frame.minX, dy: frame.minY)
+                if let region = CaptureRegion(selection: selection, display: frame, scale: scale) {
+                    self?.onSelect(ScreenRegion(displayID: displayID, region: region))
+                } else {
+                    self?.onCancel()
+                }
+            }
 
-    /// Borderless windows do not become key by default, which would
-    /// swallow Escape. Allow it so `keyDown` receives the event.
-    public override var canBecomeKey: Bool { true }
-    public override var canBecomeMain: Bool { false }
-
-    /// Set the first responder only once the window is actually key.
-    /// Calling `makeFirstResponder` in `init` (before ordering) is
-    /// unreliable and left Escape handling dead on some launches.
-    public override func makeKeyAndOrderFront(_ sender: Any?) {
-        super.makeKeyAndOrderFront(sender)
-        if isKeyWindow {
-            makeFirstResponder(view)
+            let panel = SelectionPanel(frame: frame, view: view)
+            panels.append(panel)
+            panel.orderFrontRegardless()
+            if index == current {
+                view.pointerMoved(to: CGPoint(x: pointer.x - frame.minX, y: pointer.y - frame.minY))
+                panel.makeKey()
+            }
         }
+        return !panels.isEmpty
     }
 
-    public override func makeKey() {
-        super.makeKey()
-        if isKeyWindow {
-            makeFirstResponder(view)
-        }
-    }
-
-    // MARK: - Drag lifecycle
-
-    private func beginDrag(at point: CGPoint) {
-        startPoint = point
-        currentRect = CGRect(origin: point, size: .zero)
-        view.setSelection(nil, showDimensions: showDimensions)
-        onMouseDown?()
-    }
-
-    private func updateDrag(to point: CGPoint) {
-        guard let start = startPoint else { return }
-        currentRect = CGRect(
-            x: min(start.x, point.x), y: min(start.y, point.y),
-            width: abs(point.x - start.x), height: abs(point.y - start.y)
-        )
-        view.setSelection(currentRect, showDimensions: showDimensions)
-    }
-
-    private func endDrag(at point: CGPoint) {
-        updateDrag(to: point)
-        guard let rect = currentRect, !rect.isEmpty else {
-            finishCancelled()
-            return
-        }
-        let selection = PointRect(x: rect.origin.x, y: rect.origin.y,
-                                 width: rect.width, height: rect.height)
-        finish()
-        onSelection?(selection)
-    }
-
-    private func finishCancelled() {
-        finish()
-        onCancel?()
-    }
-
-    private func finish() {
-        startPoint = nil
-        currentRect = nil
-        view.setSelection(nil, showDimensions: showDimensions)
-    }
-
-    /// Handle Escape anywhere while the overlay is up.
-    public override func keyDown(with event: NSEvent) {
-        if event.keyCode == 0x35 { // kVK_Escape
-            finishCancelled()
-        } else {
-            super.keyDown(with: event)
-        }
-    }
-
-    /// Hide all overlays and cancel any in-progress drag.
-    public func dismiss() {
-        finishCancelled()
+    func hide() {
+        guard !panels.isEmpty else { return }
+        let hidden = panels
+        panels = []
+        for panel in hidden { panel.orderOut(nil) }
+        NSCursor.arrow.set()
+        // This may run inside one of their own event handlers. Release them
+        // only after that has returned.
+        DispatchQueue.main.async { withExtendedLifetime(hidden) {} }
     }
 }
 
-/// The overlay's drawing view. It captures mouse events in its own
-/// local coordinate space and forwards them to the overlay.
+extension NSScreen {
+    var displayID: CGDirectDisplayID? {
+        deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+    }
+}
+
+private final class SelectionPanel: NSPanel {
+
+    init(frame: CGRect, view: NSView) {
+        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
+        level = .screenSaver
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        animationBehavior = .none
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = false
+        ignoresMouseEvents = false
+        isReleasedWhenClosed = false
+        // By default a panel disappears while its app is not active, and
+        // ClipLens normally is not.
+        hidesOnDeactivate = false
+        contentView = view
+        initialFirstResponder = view
+    }
+
+    /// Windows without a title bar refuse the keyboard unless told otherwise.
+    override var canBecomeKey: Bool { true }
+}
+
+/// The dimmed area of one display.
+///
+/// Its parts are small layer-backed views that only move. Redrawing a whole
+/// Retina display for every mouse movement would be far slower.
 private final class SelectionView: NSView {
 
-    var onCancel: (() -> Void)?
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func cancelOperation(_ sender: Any?) { onCancel?() }
+    var onSelect: (CGRect) -> Void = { _ in }
+    var onCancel: () -> Void = {}
 
-    var onMouseDown: ((CGPoint) -> Void)?
-    var onMouseDragged: ((CGPoint) -> Void)?
-    var onMouseUp: ((CGPoint) -> Void)?
+    private let shades = (0..<4).map { _ in filledView(.black.withAlphaComponent(0.3)) }
+    /// Our own crosshair. macOS may keep showing the arrow over an app that
+    /// is not active, and the lines make it obvious that a capture began.
+    private let guides = (0..<2).map { _ in filledView(.white.withAlphaComponent(0.6)) }
+    private let border = filledView(.clear)
+    private let hintCaption = CaptionView(font: .systemFont(ofSize: 13, weight: .medium))
+    private let sizeCaption = CaptionView(font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium))
+    private let showsSize: Bool
 
-    private var selection: CGRect?
-    private var showDimensions = true
+    /// Where the pointer is, or nil while it is on another display.
+    private var pointer: CGPoint?
+    private var drag: DragSelection?
 
-    override var acceptsFirstResponder: Bool { true }
+    init(size: CGSize, hint: String, showsSize: Bool) {
+        self.showsSize = showsSize
+        super.init(frame: CGRect(origin: .zero, size: size))
+        wantsLayer = true
+        border.layer?.borderColor = NSColor.white.cgColor
+        border.layer?.borderWidth = 1.5
+        for part in shades + guides + [border, hintCaption, sizeCaption] { addSubview(part) }
+
+        hintCaption.text = hint
+        hintCaption.setFrameOrigin(CGPoint(x: (bounds.midX - hintCaption.frame.width / 2).rounded(), y: 120))
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        update()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    // MARK: - Pointer
+
+    func pointerMoved(to point: CGPoint?) {
+        pointer = point
+        if point != nil { NSCursor.crosshair.set() }
+        update()
+    }
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+    override func mouseEntered(with event: NSEvent) { pointerMoved(to: location(of: event)) }
+    override func mouseMoved(with event: NSEvent) { pointerMoved(to: location(of: event)) }
+    override func mouseExited(with event: NSEvent) { pointerMoved(to: nil) }
 
-    override func mouseDown(with event: NSEvent) {
-        onMouseDown?(convert(event.locationInWindow, from: nil))
-    }
+    // MARK: - Dragging
 
-    override func mouseDragged(with event: NSEvent) {
-        onMouseDragged?(convert(event.locationInWindow, from: nil))
-    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
-    override func mouseUp(with event: NSEvent) {
-        onMouseUp?(convert(event.locationInWindow, from: nil))
-    }
+    override func mouseDown(with event: NSEvent) { beginDrag(event) }
+    override func mouseDragged(with event: NSEvent) { continueDrag(event) }
+    override func mouseUp(with event: NSEvent) { endDrag(event) }
 
+    /// Control is part of the standard shortcut and may still be held down
+    /// when dragging starts. macOS can report that as a right click.
     override func rightMouseDown(with event: NSEvent) {
-        onCancel?()
+        if event.modifierFlags.contains(.control) { beginDrag(event) } else { onCancel() }
+    }
+    override func rightMouseDragged(with event: NSEvent) { continueDrag(event) }
+    override func rightMouseUp(with event: NSEvent) { endDrag(event) }
+
+    private func beginDrag(_ event: NSEvent) {
+        drag = DragSelection(start: location(of: event), bounds: bounds)
+        update()
     }
 
-    func setSelection(_ rect: CGRect?, showDimensions: Bool) {
-        selection = rect
-        self.showDimensions = showDimensions
-        needsDisplay = true
+    private func continueDrag(_ event: NSEvent) {
+        drag?.move(to: location(of: event))
+        update()
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let selection, !selection.isEmpty else {
-            NSColor.black.withAlphaComponent(0.12).setFill()
-            bounds.fill()
-            return
+    private func endDrag(_ event: NSEvent) {
+        guard var drag else { return }
+        drag.move(to: location(of: event))
+        self.drag = nil
+        if drag.isDeliberate { onSelect(drag.rect) } else { onCancel() }
+    }
+
+    private func location(of event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
+
+    // MARK: - Keyboard
+
+    override var acceptsFirstResponder: Bool { true }
+    override func keyDown(with event: NSEvent) { handleKey(event) }
+
+    /// Keeps ⌘Q and the like away from ClipLens during a selection.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        handleKey(event)
+        return true
+    }
+
+    private func handleKey(_ event: NSEvent) {
+        if UInt32(event.keyCode) == Shortcut.escape.keyCode { onCancel() }
+    }
+
+    // MARK: - Layout
+
+    private func update() {
+        // Before the drag starts, an empty selection in the top left corner
+        // leaves everything shaded.
+        let selection = drag?.rect ?? CGRect(x: bounds.minX, y: bounds.maxY, width: 0, height: 0)
+        for (shade, frame) in zip(shades, OverlayLayout.surroundings(of: selection, in: bounds)) {
+            shade.frame = frame
         }
-        // Dim everything outside the selection by filling the full
-        // bounds and punching out the selection with an even-odd fill.
-        let dim = NSColor.black.withAlphaComponent(0.25)
-        let outside = NSBezierPath(rect: bounds)
-        outside.append(NSBezierPath(rect: selection))
-        dim.setFill()
-        outside.windingRule = .evenOdd
-        outside.fill()
+        border.isHidden = drag == nil
+        border.frame = selection.insetBy(dx: -1.5, dy: -1.5)
 
-        // Crisp border with a soft outer glow for legibility.
-        let border = NSBezierPath(rect: selection)
-        NSColor.white.withAlphaComponent(0.9).setStroke()
-        border.lineWidth = 1.5
-        border.stroke()
+        let isWaiting = drag == nil && pointer != nil
+        hintCaption.isHidden = !isWaiting
+        for guide in guides { guide.isHidden = !isWaiting }
+        if let pointer {
+            guides[0].frame = CGRect(x: pointer.x.rounded(.down), y: bounds.minY, width: 1, height: bounds.height)
+            guides[1].frame = CGRect(x: bounds.minX, y: pointer.y.rounded(.down), width: bounds.width, height: 1)
+        }
 
-        if showDimensions {
-            let label = "\(Int(selection.width)) × \(Int(selection.height))"
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-                .foregroundColor: NSColor.white,
-            ]
-            let textSize = (label as NSString).size(withAttributes: attributes)
-            let labelRect = CGRect(
-                x: selection.midX - textSize.width / 2 - 6,
-                y: selection.maxY + 8,
-                width: textSize.width + 12,
-                height: textSize.height + 8
-            )
-            NSColor.black.withAlphaComponent(0.55).setFill()
-            NSBezierPath(roundedRect: labelRect, xRadius: 4, yRadius: 4).fill()
-            let textRect = CGRect(
-                x: labelRect.minX + 6, y: labelRect.minY + 4,
-                width: textSize.width, height: textSize.height
-            )
-            (label as NSString).draw(in: textRect, withAttributes: attributes)
+        sizeCaption.isHidden = !showsSize || drag?.isDeliberate != true
+        if !sizeCaption.isHidden {
+            sizeCaption.text = "\(Int(selection.width)) × \(Int(selection.height))"
+            sizeCaption.setFrameOrigin(OverlayLayout.labelOrigin(
+                size: sizeCaption.frame.size, selection: selection, bounds: bounds))
+        }
+    }
+}
+
+@MainActor
+private func filledView(_ color: NSColor) -> NSView {
+    let view = NSView(frame: .zero)
+    view.wantsLayer = true
+    view.layer?.backgroundColor = color.cgColor
+    return view
+}
+
+/// White text on a dark background, readable on top of anything.
+private final class CaptionView: NSView {
+    private let label = NSTextField(labelWithString: "")
+
+    init(font: NSFont) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.75).cgColor
+        layer?.cornerRadius = 6
+        label.font = font
+        label.textColor = .white
+        label.setFrameOrigin(CGPoint(x: 9, y: 5))
+        addSubview(label)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    var text: String {
+        get { label.stringValue }
+        set {
+            label.stringValue = newValue
+            label.sizeToFit()
+            setFrameSize(CGSize(width: label.frame.width + 18, height: label.frame.height + 10))
         }
     }
 }
