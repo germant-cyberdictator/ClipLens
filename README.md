@@ -1,151 +1,114 @@
 # ClipLens
 
-A lightweight, free, offline screen-region OCR utility for macOS 14+.
+**Created by Tsveer LLC** · macOS 14+ · [MIT License](LICENSE)
 
-Press **⌃ ⌥ ⌘ T**, drag a rectangle over any text on screen, and the
-recognized text lands on your clipboard — then you immediately return
-to the app you were in. No screenshot files, no subscriptions, no
-Dock icon, no internet, no history, no telemetry.
+Copy text from anything on your Mac's screen: images, videos, PDFs, error messages, remote desktops. Press a shortcut, drag around the text and paste.
 
-Inspired by the quick-capture workflow of TextSniper and Shottr, with
-an original design.
+![Animation: a code on a slide in a video call is selected with ClipLens and pasted into a note.](docs/demo.gif)
 
-## Features
+ClipLens lives in the menu bar and reads text with Apple Vision on your Mac. It needs no account, no model download and no internet connection.
 
-- **Menu-bar only** — no Dock icon, no main window. `LSUIElement`
-  agent app.
-- **Global hotkey** — `Control + Option + Command + T` via Carbon
-  `RegisterEventHotKey`, so no Accessibility permission is needed.
-  Customizable in Settings.
-- **Selection overlay** — crosshair-style dimming outside the
-  selection, a refined border, optional dimensions, all drag
-  directions, `Escape` to cancel, multiple monitors, Retina scaling,
-  and negative display coordinates.
-- **On-demand capture** — ScreenCaptureKit, one frame per capture,
-  images kept only in memory and released promptly. Nothing is ever
-  written to disk and images never touch the clipboard.
-- **Accurate on-device OCR** — Vision `VNRecognizeTextRequest` in
-  accurate mode. Automatic language detection with English and
-  Hebrew prioritized; mixed and right-to-left text handled by
-  bounding-box reading order.
-- **Three output modes** — Original Formatting, Plain Text / Single
-  Paragraph, and Code and Terminal (language correction disabled,
-  indentation reconstructed from bounding boxes, punctuation,
-  paths, URLs and numbers preserved verbatim).
-- **Clipboard-safe** — only successfully recognized, non-empty plain
-  text is copied. Cancellation, empty selections and failures leave
-  the previous clipboard untouched.
-- **Quiet confirmation** — a small pill ("Copied 142 characters")
-  for about one second, then you're back in your previous app.
-- **Privacy by design** — no accounts, uploads, external APIs,
-  history, or text logging. Screen Recording permission is requested
-  only when you first capture, with an explanation and a button to
-  System Settings.
+## Install
 
-## Build & install (Mac)
+1. Download the zip from the [latest release](../../releases/latest) and open it.
+2. Move ClipLens to your Applications folder. Do this before you open it for the first time.
+3. Open it. macOS will say that it could not verify ClipLens. Click **Done**, go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. [Apple describes this step here.](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac)
 
-Requirements: macOS 14+, Apple Silicon or Intel, the Swift toolchain
-(Xcode or the standalone Swift toolchain). No Homebrew, Python
-packages, Electron, Node.js, or third-party dependencies.
+The warning appears because Apple has not notarized the download, which takes a paid developer account. You can also [build ClipLens yourself](#build-from-source) with two commands, and then there is no warning.
+
+To update, quit ClipLens and replace it with the new version. macOS then asks for Screen Recording access again. If it does not, see [Troubleshooting](#troubleshooting).
+
+## Capture text
+
+1. Press **Control + Option + Command + T** (⌃⌥⌘T). The screen dims.
+2. Drag around the text on one display and let go. To cancel, press Escape or just click.
+3. Paste with **Command + V**.
+
+The first time, macOS asks for Screen Recording access. Every app that reads the screen needs it, even for a single picture. Turn on ClipLens in System Settings, then reopen it.
+
+Recognition is not perfect. Check commands before you run them, and look closely at punctuation and at text that mixes right-to-left and left-to-right languages.
+
+### Output modes
+
+| Mode | Result |
+| --- | --- |
+| Original Formatting | Lines as shown, with blank lines and table rows. Columns of running text are read one after the other. |
+| Plain Text / Single Paragraph | Everything joined into one line. |
+| Code and Terminal | Indentation and aligned columns are kept. No autocorrection, straight quotes. |
+
+**Capture Code** in the menu always uses the last one, whatever is chosen under Output Mode.
+
+### Shortcuts
+
+**Change Shortcut…** in the menu records a new shortcut. In Settings you can also give Capture Code one of its own.
+
+## Build from source
+
+You need macOS 14 or later and Apple's command line tools. If they are missing, run `xcode-select --install`. Then open Terminal in the folder with the source code:
 
 ```sh
-cd ClipLens
 bash build.sh
 bash install.sh
 ```
 
-That produces an ad-hoc signed `ClipLens.app` (no paid developer
-account needed) and installs it to `~/Applications`. Launch it from
-Finder, Spotlight, or `open ~/Applications/ClipLens.app`.
+This puts ClipLens into `~/Applications` and opens it. Use `bash install.sh /Applications` for another folder. Update the same way: get the new source code and run both commands again.
 
-To remove it:
+The signature of a local build changes with every update, and then macOS asks for Screen Recording access again. Signing with a certificate avoids that, even with a free one from Xcode:
 
 ```sh
-bash uninstall.sh
+SIGN_IDENTITY="Apple Development" bash build.sh
 ```
 
-## How it works
+`bash uninstall.sh` removes the app, its settings and its access.
 
-```
-hotkey / menu → Screen Recording check → selection overlay
-  → ScreenCaptureKit (one frame) → Retina-aware crop
-  → Vision OCR (accurate, off main thread)
-  → format (original / paragraph / code)
-  → NSPasteboard → confirmation pill → previous app
-```
+ClipLens is made for Apple Silicon. `bash build.sh --universal` also builds for Intel Macs, but nobody has tested it on one.
 
-The platform-independent logic — formatting, reading order,
-indentation reconstruction, display geometry, settings persistence,
-and language filtering — lives in `ClipLensCore` and is unit-tested
-with `swift test`:
+## Troubleshooting
+
+**The shortcut does nothing.** Open the menu. If macOS refused the shortcut, a warning at the top says why. Usually another app uses it, and **Change Shortcut…** lets you pick a different one. Without a warning, watch the log while you press the shortcut:
 
 ```sh
-swift test
+log stream --predicate 'subsystem == "com.cliplens.ClipLens"'
 ```
 
-## Project layout
+Each press that reaches ClipLens appears as `Requested: captureText`. The log never contains text from your screen, so you can include it when you report a problem.
 
-```
-ClipLens/
-├── Package.swift                    SwiftPM manifest (core + tests)
-├── build.sh                         Builds and ad-hoc signs ClipLens.app
-├── install.sh / uninstall.sh        ~/Applications install/remove
-├── ClipLens/                        Bundle resources
-│   ├── Info.plist
-│   └── ClipLens.entitlements
-├── Sources/
-│   ├── ClipLensCore/                Platform-independent logic
-│   │   ├── Models.swift             Output modes, geometry types
-│   │   ├── Languages.swift          Vision language table
-│   │   ├── Settings.swift           Preferences + UserDefaults store
-│   │   ├── TextFormatter.swift      Reading order + output modes
-│   │   └── CaptureGeometry.swift    Selection → pixel crop mapping
-│   └── ClipLens/                    macOS app (AppKit / Vision / SCKit)
-│       ├── ClipLensApp.swift        Entry point, menu-bar agent
-│       ├── AppCoordinator.swift     Capture cycle orchestration
-│       ├── MenuBarController.swift  Status item + menu
-│       ├── HotKeyManager.swift      Carbon RegisterEventHotKey
-│       ├── SelectionOverlay.swift   Drag overlay + dimming
-│       ├── CaptureService.swift     ScreenCaptureKit capture
-│       ├── OCRService.swift         OCREngine protocol + Vision engine
-│       ├── ClipboardService.swift   Pasteboard writes
-│       ├── FeedbackService.swift    Confirmation pill
-│       ├── PermissionService.swift  Screen Recording TCC handling
-│       ├── LaunchAtLoginService.swift  SMAppService
-│       └── SettingsWindow.swift     SwiftUI settings
-├── Tests/ClipLensCoreTests/         Unit tests for the core logic
-├── scripts/generate_icon.py         Original icon generator
-├── ACCEPTANCE.md                    Manual acceptance checklist
-└── AGENTS.md                        Build assignment
+**macOS says that access is missing, but ClipLens is turned on in System Settings.** The entry belongs to an older version. Remove it and open ClipLens again:
+
+```sh
+tccutil reset ScreenCapture com.cliplens.ClipLens
 ```
 
-## Known limitations
+If macOS does not ask for access after that, restart the Mac.
 
-- **Compilation verified only on macOS.** This repository was authored
-  and reviewed on Linux, where the AppKit/Vision/ScreenCaptureKit
-  layers cannot be compiled. `ClipLensCore` is platform-independent
-  and is covered by unit tests; run `swift test` and `bash build.sh`
-  on a Mac before relying on the app.
-- **Shortcut customization** is stored and re-registered, but the
-  Settings UI currently offers a reset to the default combination
-  rather than live key capture. The default `⌃ ⌥ ⌘ T` is registered
-  at launch.
-- **Vision language availability** depends on the installed macOS
-  revision; ClipLens only offers languages Vision reports as
-  supported and falls back gracefully when a selection has no text.
-- **Secure Input / protected screens** (e.g. password fields,
-  some DRM content) cannot be captured by macOS — ClipLens will
-  report a failure and leave the clipboard untouched.
-- **Two-column layouts** are ordered by bounding-box Y then X, which
-  is correct for ordinary documents but may interleave columns in
-  exotic layouts.
-- Ad-hoc signing means Gatekeeper may warn on first launch from a
-  downloaded copy; right-click → Open, or install from this repo
-  directly, avoids it.
+**macOS asks for access again after some time.** From macOS 15 on, this is normal for apps that read the screen. Allow it to go on using ClipLens.
+
+**Nothing is recognized.** **Test Recognition** in Settings reads a built-in sample. If that works, the app you captured may protect its content, as some video players do. Protected content comes out blank.
+
+**The icon is missing from the menu bar.** macOS hides icons when the menu bar is full. Open ClipLens again to get to its Settings.
 
 ## Privacy
 
-ClipLens processes everything locally. Screen images exist only in
-memory for the duration of a capture. Recognized text is written to
-your clipboard and nowhere else. There are no analytics, no network
-calls, and no stored history.
+After you select an area, ClipLens asks macOS for one picture of it. If that fails, it takes one picture of that display and cuts out the area. Pictures exist only in memory and only until the text is read. ClipLens stores its settings, but no pictures and no history, and it never connects to the internet.
+
+The text goes on the clipboard. Clipboard managers and Universal Clipboard may pass it on, depending on your settings.
+
+## Development
+
+- `Sources/ClipLensCore` holds everything that does not need a Mac: text layout, geometry, settings and the steps of a capture. `swift test` tests it on Linux, and on a Mac with Xcode.
+- `Sources/ClipLens` is the app around it. [ACCEPTANCE.md](ACCEPTANCE.md) lists what to try by hand on a Mac.
+- `python3 scripts/generate_icon.py` draws the app icon.
+
+To publish a version, change the version numbers in `ClipLens/Info.plist`, describe it in [CHANGELOG.md](CHANGELOG.md) and run:
+
+```sh
+bash scripts/release.sh
+```
+
+This creates `dist/ClipLens-<version>.zip`. The comments in the script explain how to have Apple notarize it, which takes a paid Apple Developer account.
+
+## Credits and license
+
+ClipLens is a project of Tsveer LLC. Tsveer LLC directed the design, selected the workflow and tested the app on macOS. The initial Swift implementation and first revision were generated with Glimmer running locally through OpenCode. OpenAI Codex assisted with code review, Mac integration and packaging. Version 1.1 was reworked with Claude Code. None of them is needed to run ClipLens.
+
+Copyright © 2026 Tsveer LLC. Released under the [MIT License](LICENSE). Keep the copyright and permission notice with copies or substantial portions of the software.

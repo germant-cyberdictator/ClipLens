@@ -1,43 +1,67 @@
 import AppKit
-import ClipLensCore
 
-/// ClipLens entry point.
-///
-/// The app is a menu-bar-only agent: no Dock icon (LSUIElement),
-/// no main window, no persistent recording. The coordinator owns
-/// capture, OCR, and feedback; the menu-bar controller owns the
-/// visible interface.
+/// Starts ClipLens. It lives in the menu bar, without a Dock icon.
 @main
+@MainActor
 final class ClipLensApp: NSObject, NSApplicationDelegate {
-
     private var coordinator: AppCoordinator?
-    private var menuBarController: MenuBarController?
+    private var menuBar: MenuBarController?
 
     static func main() {
-        let app = NSApplication.shared
         let delegate = ClipLensApp()
+        let app = NSApplication.shared
         app.delegate = delegate
-        app.run()
+        withExtendedLifetime(delegate) { app.run() }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        quitEarlierCopies()
         let coordinator = AppCoordinator()
         self.coordinator = coordinator
-        let menuBar = MenuBarController(coordinator: coordinator)
-        self.menuBarController = menuBar
+        menuBar = MenuBarController(coordinator: coordinator)
+        NSApp.mainMenu = makeMainMenu(coordinator)
+        coordinator.start()
+    }
 
-        // Refresh language / mode submenus each time the menu opens.
-        NotificationCenter.default.addObserver(
-            forName: NSMenu.didBeginTrackingNotification,
-            object: nil, queue: .main
-        ) { _ in
-            Task { @MainActor in
-                menuBar.refreshMenu()
+    /// Opening ClipLens again shows Settings. That helps when the menu bar is
+    /// so full that macOS hides the icon.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        coordinator?.showSettings()
+        return false
+    }
+
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+
+    /// Two running copies would compete for the shortcut. The one opened last
+    /// wins, so that an update takes over from the version it replaced.
+    private func quitEarlierCopies() {
+        guard let identifier = Bundle.main.bundleIdentifier else { return }
+        let current = NSRunningApplication.current
+        for copy in NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
+        where startOrder(copy) < startOrder(current) {
+            copy.terminate()
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                if !copy.isTerminated { copy.forceTerminate() }
             }
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        false // menu-bar agent: stay alive with no windows
+    private func startOrder(_ app: NSRunningApplication) -> (Date, pid_t) {
+        (app.launchDate ?? .distantPast, app.processIdentifier)
+    }
+
+    /// Never visible without a Dock icon, but it gives the Settings window
+    /// the usual keyboard shortcuts.
+    private func makeMainMenu(_ coordinator: AppCoordinator) -> NSMenu {
+        let submenu = NSMenu()
+        submenu.addItem(ActionMenuItem("Settings…", key: ",") { coordinator.showSettings() })
+        submenu.addItem(ActionMenuItem("Close", key: "w") { NSApp.keyWindow?.performClose(nil) })
+        submenu.addItem(ActionMenuItem("Quit ClipLens", key: "q") { NSApp.terminate(nil) })
+        let item = NSMenuItem()
+        item.submenu = submenu
+        let menu = NSMenu()
+        menu.addItem(item)
+        return menu
     }
 }

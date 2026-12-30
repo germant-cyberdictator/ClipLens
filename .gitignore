@@ -1,4 +1,4 @@
-# OpenCode / harness configuration — never commit
+# Local settings and private development artifacts
 opencode.json
 opencode.jsonc
 .opencode/
@@ -8,6 +8,7 @@ opencode.jsonc
 DerivedData/
 *.app/
 build/
+dist/
 *.xcarchive
 
 # Swift / Xcode user state
@@ -21,3 +22,12 @@ xcuserdata/
 # Editor / misc
 *.swp
 *~
+
+.env
+.env.*
+*.p12
+*.key
+*.bundle
+*.zip
+*.log
+MAC-REVIEW.md

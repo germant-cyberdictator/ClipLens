@@ -8,6 +8,8 @@
     <string>ClipLens</string>
     <key>CFBundleExecutable</key>
     <string>ClipLens</string>
+    <key>CFBundleIconFile</key>
+    <string>ClipLens</string>
     <key>CFBundleIdentifier</key>
     <string>com.cliplens.ClipLens</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -17,20 +19,20 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>5</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.productivity</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
-    <key>NSSupportsAutomaticGraphicsSwitching</key>
-    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Tsveer LLC</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
-    <key>NSAppleScriptEnabled</key>
-    <false/>
 </dict>
 </plist>

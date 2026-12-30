@@ -1,60 +1,66 @@
 #!/bin/bash
-# Build ClipLens.app locally on macOS 14+ (Apple Silicon or Intel).
-# Uses a SwiftPM release build so ClipLensCore is linked statically
-# into the executable — no dylib to copy or sign separately.
+# Builds ClipLens.app with Apple's command line tools. Run it on a Mac.
 #
-# Usage:
-#   bash build.sh            # ad-hoc signed bundle in ./ClipLens.app
-#   bash build.sh --clean    # remove build products first
+#   bash build.sh               for this Mac
+#   bash build.sh --universal   for Apple Silicon and Intel Macs
+#
+# The app gets an ad-hoc signature, which is fine on your own Mac. It changes
+# with every build, though, and then macOS asks for Screen Recording access
+# again. Any certificate avoids that, even a free one from Xcode:
+#
+#   SIGN_IDENTITY="Apple Development" bash build.sh
 set -euo pipefail
-
 cd "$(dirname "$0")"
 
-APP_NAME="ClipLens"
-APP_BUNDLE="$APP_NAME.app"
-BUILD_DIR=".build"
-PRODUCT="$BUILD_DIR/release/$APP_NAME"
+app="ClipLens.app"
+identity="${SIGN_IDENTITY:--}"
 
-if [[ "${1:-}" == "--clean" ]]; then
-    rm -rf "$BUILD_DIR" "$APP_BUNDLE"
+fail() { echo "error: $*" >&2; exit 1; }
+
+[[ "$(uname -s)" == "Darwin" ]] || fail "ClipLens is a Mac app. Run this script on a Mac."
+xcrun --find swiftc >/dev/null 2>&1 || fail "Swift is missing. Install it with: xcode-select --install"
+sdk="$(xcrun --sdk macosx --show-sdk-version)"
+[[ "${sdk%%.*}" -ge 14 ]] || fail "The macOS $sdk SDK is too old. Update Xcode or its command line tools."
+
+case "${1:-}" in
+    "") archs=("$(uname -m)") ;;
+    --universal) archs=(arm64 x86_64) ;;
+    *) fail "Unknown option: $1" ;;
+esac
+
+binaries=()
+for arch in "${archs[@]}"; do
+    echo "Compiling for $arch"
+    out=".build/app/$arch"
+    rm -rf "$out"
+    mkdir -p "$out"
+    options=(-O -wmo -swift-version 5 -parse-as-library -target "$arch-apple-macosx14.0")
+    xcrun --sdk macosx swiftc "${options[@]}" -module-name ClipLensCore \
+        -emit-library -static -o "$out/libClipLensCore.a" \
+        -emit-module -emit-module-path "$out/ClipLensCore.swiftmodule" Sources/ClipLensCore/*.swift
+    xcrun --sdk macosx swiftc "${options[@]}" -module-name ClipLens -I "$out" -o "$out/ClipLens" \
+        Sources/ClipLens/*.swift "$out/libClipLensCore.a"
+    binaries+=("$out/ClipLens")
+done
+
+echo "Assembling $app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+xcrun lipo -create "${binaries[@]}" -output "$app/Contents/MacOS/ClipLens"
+cp ClipLens/Info.plist "$app/Contents/Info.plist"
+cp ClipLens/ClipLens.icns "$app/Contents/Resources/ClipLens.icns"
+cp LICENSE "$app/Contents/Resources/LICENSE.txt"
+plutil -lint "$app/Contents/Info.plist" >/dev/null
+
+# Signing fails on attributes that Finder and iCloud Drive attach to files.
+xattr -cr "$app"
+if [[ "$identity" == "-" ]]; then
+    codesign --force --sign - "$app"
+else
+    # Apple only notarizes apps with the hardened runtime and a timestamp.
+    codesign --force --options runtime --timestamp --sign "$identity" "$app"
 fi
+codesign --verify --strict "$app"
 
-if [[ "$(uname -s)" != "Darwin" ]]; then
-    echo "error: ClipLens is a macOS app. Run this script on a Mac." >&2
-    exit 1
-fi
-
-if ! command -v swift >/dev/null 2>&1; then
-    echo "error: swift not found. Install Xcode or the standalone Swift toolchain." >&2
-    exit 1
-fi
-
-echo "==> Building release executable with SwiftPM (macOS 14 target)"
-# Native architecture only (arm64 on Apple Silicon); a universal
-# binary would need a separate fat-binary step SwiftPM does not
-# provide for executables.
-swift build -c release \
-    --target ClipLens \
-    -Xswiftc -target -Xswiftc "$(uname -m)-apple-macos14.0"
-
-echo "==> Assembling $APP_BUNDLE"
-rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
-cp "$PRODUCT" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
-cp ClipLens/Info.plist "$APP_BUNDLE/Contents/Info.plist"
-
-if [[ -d ClipLens.iconset ]]; then
-    echo "==> Compiling iconset into ClipLens.icns"
-    iconutil -c icns ClipLens.iconset -o "$APP_BUNDLE/Contents/Resources/$APP_NAME.icns"
-fi
-
-echo "==> Ad-hoc signing $APP_BUNDLE"
-codesign --force --deep --sign - --identifier "com.cliplens.ClipLens" "$APP_BUNDLE"
-
-echo "==> Verifying signature"
-codesign --verify --deep --strict "$APP_BUNDLE"
-
-echo "==> Dynamic dependencies (should be Apple frameworks / system only)"
-otool -L "$APP_BUNDLE/Contents/MacOS/$APP_NAME" || true
-
-echo "Built $APP_BUNDLE"
+version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
+echo "Built ClipLens $version for ${archs[*]}. Install it with: bash install.sh"

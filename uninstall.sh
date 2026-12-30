@@ -1,22 +1,22 @@
 #!/bin/bash
-# Remove the installed ClipLens.app and its preferences.
+# Removes ClipLens, its settings and its Screen Recording access.
 #
-# Usage:
-#   bash uninstall.sh                  # remove from ~/Applications
-#   bash uninstall.sh /path/to/Apps    # custom destination directory
+#   bash uninstall.sh                  from ~/Applications
+#   bash uninstall.sh /Applications    from another folder
 set -euo pipefail
 
-DEST_DIR="${1:-$HOME/Applications}"
-DEST="$DEST_DIR/ClipLens.app"
+id="com.cliplens.ClipLens"
+folder="${1:-$HOME/Applications}"
 
-if [[ -d "$DEST" ]]; then
-    rm -rf "$DEST"
-    echo "Removed $DEST"
+if pkill -x -U "$(id -u)" ClipLens; then sleep 1; fi
+
+# This works only while macOS still knows the app, so it comes first.
+tccutil reset ScreenCapture "$id" >/dev/null 2>&1 || true
+defaults delete "$id" >/dev/null 2>&1 || true
+
+if [[ -d "$folder/ClipLens.app" ]]; then
+    rm -rf "$folder/ClipLens.app"
+    echo "Removed $folder/ClipLens.app and its settings."
 else
-    echo "ClipLens.app not found at $DEST (nothing to remove)."
+    echo "ClipLens is not in $folder. Removed its settings."
 fi
-
-# Remove persisted preferences (settings only — ClipLens stores no
-# recognized text, history, or screenshots anywhere).
-defaults delete com.cliplens.ClipLens 2>/dev/null || true
-echo "Removed ClipLens preferences."

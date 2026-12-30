@@ -1,305 +1,222 @@
-import Foundation
 import AppKit
-import Vision
-import SwiftUI
 import ClipLensCore
+import Combine
+import os
 
-/// Owns the app's moving parts and orchestrates one capture cycle:
-///
-///   hotkey / menu → permission check → selection overlay →
-///   ScreenCaptureKit capture → crop → Vision OCR → format →
-///   clipboard → quiet confirmation → restore previous focus.
-///
-/// All UI work happens on the main actor; OCR and capture run off
-/// the main thread. Overlapping captures are rejected by `isBusy`.
+/// Connects the parts of ClipLens and holds the state that the menu and the
+/// Settings window show.
 @MainActor
-public final class AppCoordinator: NSObject {
+final class AppCoordinator: ObservableObject {
 
-    private let settingsRepository: SettingsRepository
-    private let captureService = CaptureService()
-    private let visionEngine = VisionOCREngine()
-    private let ocrService: OCRService
-    private let clipboardService = ClipboardService()
-    private let feedbackService = FeedbackService()
-    private let permissionService = PermissionService()
-    private let launchAtLoginService = LaunchAtLoginService()
-    private let hotKeyManager = HotKeyManager()
+    /// What happened last, for the first line of the menu.
+    @Published private(set) var status = "Ready"
+    @Published private(set) var isPermitted = true
+    @Published private(set) var languages = [RecognitionLanguage.automatic]
+    @Published private var isLoginItem = false
 
-    private var settings: ClipLensSettings
-    private var availableLanguages: [RecognitionLanguage] = [.auto, .english, .hebrew]
-    private var overlays: [SelectionOverlay] = []
-    private var isBusy = false
-    /// The app that was frontmost before the overlay appeared, so
-    /// focus can be restored when the capture cycle ends.
-    private var previouslyFocusedApp: NSRunningApplication?
-    /// Mode to use for the capture currently in flight. "Capture Code"
-    /// forces `.code` for one run without changing the saved setting.
-    private var activeMode: OutputMode = .original
-    private var settingsWindow: SettingsWindowController?
+    let settings: AppSettings
+    let shortcuts: ShortcutController
 
-    public override init() {
-        let store = UserDefaultsSettingsStore()
-        settingsRepository = SettingsRepository(store: store)
-        settings = settingsRepository.load()
-        ocrService = OCRService(engine: visionEngine)
-        super.init()
-        refreshAvailableLanguages()
-        registerHotKey()
-        syncLaunchAtLogin()
+    private let overlay = SelectionOverlay()
+    private let camera = CaptureService()
+    private let reader = OCRService()
+    private let notice = FeedbackService()
+    private lazy var settingsWindow = SettingsWindow(coordinator: self)
+    private lazy var captures = makeCaptureController()
+
+    private var isWarm = false
+    /// macOS refused a capture even though it says that access is granted.
+    private var wasRefused = false
+    private var displayObserver: AnyCancellable?
+    private var activity: NSObjectProtocol?
+
+    init() {
+        settings = AppSettings()
+        shortcuts = ShortcutController(settings: settings)
     }
 
-    // MARK: - State exposed to the menu bar
+    func start() {
+        // An app without windows can be slowed down by App Nap, and then a
+        // shortcut would react late. This does not keep the Mac awake.
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep, reason: "Waiting for the capture shortcut")
 
-    public var availableRecognitionLanguages: [RecognitionLanguage] { availableLanguages }
-    public var currentLanguage: RecognitionLanguage { settings.recognitionLanguage }
-    public var currentOutputMode: OutputMode { settings.outputMode }
-    public var launchAtLoginEnabled: Bool { settings.launchAtLogin }
+        overlay.onSelect = { [weak self] region in self?.captures.select(region) }
+        overlay.onCancel = { [weak self] in self?.captures.cancelSelection() }
+        displayObserver = NotificationCenter.default
+            .publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { [weak self] _ in self?.captures.displaysChanged() }
 
-    public func refreshMenuState() {
-        refreshAvailableLanguages()
-    }
-
-    // MARK: - Public entry points (menu / hotkey)
-
-    public func captureText() {
-        startCapture(mode: .original)
-    }
-
-    public func captureCode() {
-        startCapture(mode: .code)
-    }
-
-    public func selectLanguage(_ language: RecognitionLanguage) {
-        settings.recognitionLanguage = language
-        settingsRepository.save(settings)
-    }
-
-    public func selectOutputMode(_ mode: OutputMode) {
-        settings.outputMode = mode
-        settingsRepository.save(settings)
-    }
-
-    public func toggleLaunchAtLogin() {
-        settings.launchAtLogin.toggle()
-        settingsRepository.save(settings)
-        syncLaunchAtLogin()
-    }
-
-    public func openSettings() {
-        if settingsWindow == nil {
-            settingsWindow = SettingsWindowController(
-                settings: Binding(
-                    get: { [weak self] in self?.settings ?? ClipLensSettings() },
-                    set: { [weak self] in
-                        guard let self else { return }
-                        self.settings = $0
-                        self.settingsRepository.save($0)
-                        self.syncLaunchAtLogin()
-                    }
-                ),
-                availableLanguages: availableLanguages,
-                onChange: { [weak self] newSettings in
-                    self?.settings = newSettings
-                    self?.settingsRepository.save(newSettings)
-                    self?.syncLaunchAtLogin()
-                },
-                onShortcutChange: { [weak self] keyCode, modifiers in
-                    guard let self else { return false }
-                    return self.registerHotKey(keyCode: keyCode, modifiers: modifiers)
-                }
-            )
+        shortcuts.onPress = { [weak self] action in self?.perform(action) }
+        shortcuts.activate()
+        Task {
+            // The version that an update replaces may still be quitting.
+            try? await Task.sleep(for: .seconds(3))
+            if let failure = shortcuts.failure { warn(failure) }
         }
-        settingsWindow?.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        Task { languages = await reader.languages() }
+
+        refresh()
+        if settings.isFirstLaunch { showSettings() }
     }
 
-    public func showAbout() {
-        let alert = NSAlert()
-        alert.messageText = "ClipLens"
-        alert.informativeText = "A lightweight, offline screen-region OCR utility. Select text anywhere on screen and it lands on your clipboard. No accounts, no uploads, no history."
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
+    // MARK: - Capturing
+
+    private func makeCaptureController() -> CaptureController<ScreenRegion, CapturedImage> {
+        CaptureController(platform: .init(
+            isPermitted: { PermissionService.isGranted },
+            showSelection: { [weak self] mode in self?.showSelection(for: mode) ?? false },
+            hideSelection: { [weak self] in self?.hideSelection() },
+            capture: { [camera] region in try await camera.capture(region) },
+            recognize: { [reader, settings] image, mode in
+                try await reader.text(in: image, mode: mode, language: settings.values.language)
+            },
+            copy: { text in ClipboardService.copy(text) },
+            report: { [weak self] event in self?.report(event) }))
     }
 
-    public func quit() {
-        NSApp.terminate(nil)
-    }
-
-    // MARK: - Capture cycle
-
-    private func startCapture(mode: OutputMode) {
-        guard !isBusy else { return }
-        // Capture Code forces `.code` for this run; Capture Text uses
-        // the user's saved output mode. Neither clobbers the saved
-        // preference.
-        activeMode = mode == .code ? .code : settings.outputMode
-
-        guard permissionService.isScreenRecordingGranted else {
-            // Request on the user's action: this is what triggers the
-            // system prompt. If still not granted, explain and offer
-            // the System Settings page.
-            if !permissionService.requestScreenRecording()
-                || !permissionService.isScreenRecordingGranted {
-                showPermissionPrompt()
-                return
-            }
-        }
-        showOverlays()
-    }
-
-    private func showOverlays() {
-        isBusy = true
-        previouslyFocusedApp = NSWorkspace.shared.frontmostApplication
-        overlays = NSScreen.screens.map { screen in
-            let overlay = SelectionOverlay(frame: screen.frame, showDimensions: settings.showDimensions)
-            overlay.onSelection = { [weak self] selection in
-                self?.handleSelection(selection, in: screen)
-            }
-            overlay.onCancel = { [weak self] in
-                self?.handleCancel()
-            }
-            overlay.makeKeyAndOrderFront(nil)
-            return overlay
-        }
-        if let first = overlays.first {
-            NSApp.activate(ignoringOtherApps: true)
-            first.makeKey()
+    func perform(_ action: HotKeyAction) {
+        diagnostics.notice("Requested: \(String(describing: action), privacy: .public)")
+        switch action {
+        case .captureText: captures.request(settings.values.outputMode)
+        case .captureCode: captures.request(.code)
+        case .cancelSelection: captures.cancelSelection()
         }
     }
 
-    private func handleSelection(_ selection: PointRect, in screen: NSScreen) {
-        hideOverlays()
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                self.isBusy = false
-                self.restorePreviousFocus()
-            }
+    private func showSelection(for mode: OutputMode) -> Bool {
+        let isVisible = overlay.show(
+            hint: mode == .code ? "Drag over code to copy it · Esc cancels" : "Drag over text to copy it · Esc cancels",
+            showsSize: settings.values.showDimensions)
+        shortcuts.setEscapeActive(isVisible)
+        guard isVisible else { return false }
+
+        // Everything else can happen while the user is dragging.
+        notice.hide()
+        camera.prepare()
+        if !isWarm {
+            isWarm = true
+            Task { await reader.warmUp(mode: mode, language: settings.values.language) }
+        }
+        return true
+    }
+
+    private func hideSelection() {
+        shortcuts.setEscapeActive(false)
+        overlay.hide()
+    }
+
+    private func report(_ event: CaptureEvent) {
+        status = event.message
+        switch event {
+        case .selecting, .cancelled, .reading:
+            break
+        case .stillReading:
+            notice.show(event.message, symbol: "text.viewfinder", for: nil)
+        case .copied(_, let timing):
+            wasRefused = false
+            status += " in \(timing.total.milliseconds) ms"
+            notice.show(event.message, symbol: "checkmark.circle.fill", for: .milliseconds(1200))
+        case .nothingFound:
+            wasRefused = false
+            notice.show(event.message, symbol: "text.magnifyingglass", for: .seconds(2))
+        case .noDisplay, .failed:
+            warn(event.message)
+        case .needsPermission:
+            notice.hide()
+            wasRefused = PermissionService.isGranted
+            showSettings()
+            PermissionService.request()
+        }
+        diagnostics.notice("\(self.status, privacy: .public)")
+    }
+
+    private func warn(_ message: String) {
+        status = message
+        notice.show(message, symbol: "exclamationmark.triangle.fill", for: .seconds(4))
+    }
+
+    // MARK: - Settings that are not just stored
+
+    /// The chosen language, or automatic detection while Vision lacks it.
+    var language: RecognitionLanguage {
+        get { settings.values.language.resolved(in: languages) }
+        set { settings.values.language = newValue }
+    }
+
+    /// What macOS says. Setting it asks macOS for a change, which it may refuse.
+    var launchesAtLogin: Bool {
+        get { isLoginItem }
+        set {
             do {
-                let (image, _) = try await captureService.capture(screen: screen)
-                // The overlay window's frame is the screen's frame in
-                // global AppKit coordinates; the selection is in the
-                // overlay's local coordinates. Pass the actual global
-                // origin so pixelCrop can offset against the display.
-                guard let crop = CaptureGeometry.pixelCrop(
-                    windowFrame: PointRect(x: screen.frame.origin.x, y: screen.frame.origin.y,
-                                           width: screen.frame.width, height: screen.frame.height),
-                    selection: selection,
-                    display: CaptureGeometry.DisplayInfo(
-                        bounds: PointRect(x: screen.frame.origin.x, y: screen.frame.origin.y,
-                                          width: screen.frame.width, height: screen.frame.height),
-                        backingScaleFactor: screen.backingScaleFactor
-                    ),
-                    imagePixelSize: (width: CGFloat(image.width), height: CGFloat(image.height))
-                ) else {
-                    feedbackService.showFailure("Selection was outside the captured display.")
-                    return
-                }
-                guard let cropped = Self.cropImage(image, crop: crop) else {
-                    feedbackService.showFailure("Could not crop the selection.")
-                    return
-                }
-                let text = try await ocrService.recognizeText(
-                    image: cropped,
-                    language: settings.recognitionLanguage,
-                    mode: activeMode,
-                    availableLanguages: availableLanguages
-                )
-                if clipboardService.copy(text) {
-                    feedbackService.showCopied(characterCount: text.count)
+                try LaunchAtLoginService.setEnabled(newValue)
+            } catch {
+                warn("Launch at Login did not change. \(error.localizedDescription)")
+            }
+            if newValue, LaunchAtLoginService.needsApproval {
+                warn("Allow ClipLens under Login Items in System Settings.")
+                LaunchAtLoginService.openSystemSettings()
+            }
+            refresh()
+        }
+    }
+
+    /// Reads what can change outside ClipLens.
+    func refresh() {
+        isPermitted = PermissionService.isGranted && !wasRefused
+        isLoginItem = LaunchAtLoginService.isEnabled
+    }
+
+    /// Reads drawn text to show that recognition works, without looking at
+    /// the screen or touching the clipboard.
+    func testRecognition() {
+        notice.show("Testing text recognition…", symbol: "text.viewfinder", for: nil)
+        Task {
+            do {
+                if try await reader.readsSampleCorrectly() {
+                    status = "Text recognition works"
+                    notice.show(status, symbol: "checkmark.circle.fill", for: .seconds(2))
+                } else {
+                    warn("Text recognition misread the sample.")
                 }
             } catch {
-                feedbackService.showFailure(error.localizedDescription)
+                warn("Text recognition failed. \(error.localizedDescription)")
             }
         }
     }
 
-    private func handleCancel() {
-        hideOverlays()
-        isBusy = false
-        restorePreviousFocus()
-        // Previous clipboard is untouched on cancellation.
+    // MARK: - Windows
+
+    /// - Parameter action: Start recording a new shortcut for this right away.
+    func showSettings(recording action: HotKeyAction? = nil) {
+        settingsWindow.show()
+        if let action { shortcuts.startRecording(action) }
     }
 
-    private func hideOverlays() {
-        for overlay in overlays {
-            overlay.orderOut(nil)
+    func showAbout() {
+        let credits = NSMutableAttributedString(
+            string: "Select an area of the screen and its text is on the clipboard. Apple Vision reads it on this Mac. "
+                + "ClipLens keeps no pictures and no history, and never connects to the internet.",
+            attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor])
+        if let license = Bundle.main.url(forResource: "LICENSE", withExtension: "txt") {
+            credits.append(NSAttributedString(
+                string: "\n\nMIT License", attributes: [.font: NSFont.systemFont(ofSize: 11), .link: license]))
         }
-        overlays.removeAll()
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
     }
 
-    /// Hand focus back to the app the user was in before capturing.
-    private func restorePreviousFocus() {
-        if let app = previouslyFocusedApp, app != NSRunningApplication.current {
-            app.activate(options: [])
+    /// Screen Recording access only takes effect in a new process. The new
+    /// copy quits this one as soon as it runs.
+    func reopen() {
+        Task {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            do {
+                _ = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
+            } catch {
+                warn("ClipLens could not reopen. \(error.localizedDescription)")
+            }
         }
-        previouslyFocusedApp = nil
-    }
-
-    // MARK: - Permission prompt
-
-    private func showPermissionPrompt() {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Screen Recording Permission Needed"
-        alert.informativeText = "ClipLens captures a one-time image of the area you select so it can recognize the text locally. Nothing is recorded, saved, or sent anywhere. Grant Screen Recording access, then try again."
-        alert.addButton(withTitle: "Open System Settings")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        permissionService.openScreenRecordingSettings()
-    }
-
-    // MARK: - Hotkey & launch at login
-
-    private func registerHotKey() {
-        hotKeyManager.register(
-            keyCode: settings.shortcutKeyCode,
-            modifiers: settings.shortcutModifiers
-        ) { [weak self] in
-            self?.captureText()
-        }
-    }
-
-    @discardableResult
-    private func registerHotKey(keyCode: UInt32, modifiers: UInt32) -> Bool {
-        let ok = hotKeyManager.register(keyCode: keyCode, modifiers: modifiers) { [weak self] in
-            self?.captureText()
-        }
-        if ok {
-            settings.shortcutKeyCode = keyCode
-            settings.shortcutModifiers = modifiers
-            settingsRepository.save(settings)
-        }
-        return ok
-    }
-
-    private func syncLaunchAtLogin() {
-        _ = launchAtLoginService.setEnabled(settings.launchAtLogin)
-    }
-
-    // MARK: - Languages
-
-    private func refreshAvailableLanguages() {
-        // `supportedRecognitionLanguages(for:revision:)` throws when
-        // the requested revision is unavailable; fall back to the
-        // full language list so the menu never goes empty.
-        let supported = (try? VNRecognizeTextRequest.supportedRecognitionLanguages(
-            for: .accurate, revision: visionEngine.activeRevision
-        )) ?? []
-        availableLanguages = RecognitionLanguage.available(from: supported)
-        if !availableLanguages.contains(settings.recognitionLanguage) {
-            settings.recognitionLanguage = RecognitionLanguage.preferredDefault(
-                from: availableLanguages
-            )
-            settingsRepository.save(settings)
-        }
-    }
-
-    // MARK: - Image helpers
-
-    private static func cropImage(_ image: CGImage, crop: CaptureGeometry.PixelCrop) -> CGImage? {
-        let rect = CGRect(x: crop.originX, y: crop.originY,
-                          width: crop.width, height: crop.height)
-        return image.cropping(to: rect)
     }
 }

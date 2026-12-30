@@ -1,189 +1,138 @@
-import SwiftUI
 import AppKit
 import ClipLensCore
+import SwiftUI
 
-/// SwiftUI settings window. Presented from the menu-bar menu; the app
-/// itself stays menu-bar-only otherwise.
-struct SettingsView: View {
-    @Binding var settings: ClipLensSettings
-    let availableLanguages: [RecognitionLanguage]
-    let onChange: (ClipLensSettings) -> Void
-    let onShortcutChange: (UInt32, UInt32) -> Bool
-    @State private var recordingShortcut = false
+@MainActor
+final class SettingsWindow: NSObject, NSWindowDelegate {
+    private let coordinator: AppCoordinator
+    private let window: NSWindow
 
-    /// Map SwiftUI `KeyEquivalent` values back to Carbon virtual
-    /// key codes for the letters and digits users realistically pick.
-    private static func carbonKeyCode(for key: KeyEquivalent) -> UInt32? {
-        switch key {
-        case "a": return 0x00
-        case "s": return 0x01
-        case "d": return 0x02
-        case "f": return 0x03
-        case "h": return 0x04
-        case "g": return 0x05
-        case "z": return 0x06
-        case "x": return 0x07
-        case "c": return 0x08
-        case "v": return 0x09
-        case "b": return 0x0B
-        case "q": return 0x0C
-        case "w": return 0x0D
-        case "e": return 0x0E
-        case "r": return 0x0F
-        case "y": return 0x10
-        case "t": return 0x11
-        case "u": return 0x12
-        case "i": return 0x13
-        case "o": return 0x14
-        case "p": return 0x15
-        case "1": return 0x1A
-        case "2": return 0x1B
-        case "3": return 0x1C
-        case "4": return 0x1D
-        case "6": return 0x1E
-        case "5": return 0x1F
-        case "9": return 0x21
-        case "7": return 0x22
-        case "-": return 0x23
-        case "8": return 0x24
-        case "0": return 0x25
-        case "m": return 0x34
-        case "n": return 0x33
-        case ",": return 0x2B
-        case ".": return 0x2F
-        default: return nil
-        }
+    init(coordinator: AppCoordinator) {
+        self.coordinator = coordinator
+        let content = NSHostingController(rootView: SettingsView(coordinator: coordinator))
+        content.sizingOptions = []
+        window = NSWindow(contentViewController: content)
+        super.init()
+        window.title = "ClipLens Settings"
+        window.styleMask = [.titled, .closable, .resizable]
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 480, height: 600))
+        window.contentMinSize = NSSize(width: 420, height: 320)
+        window.center()
+        window.delegate = self
+    }
+
+    func show() {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        // Should macOS keep another app active, the window still has to show.
+        window.orderFrontRegardless()
+        coordinator.refresh()
+    }
+
+    /// The user may be coming back from System Settings.
+    func windowDidBecomeKey(_ notification: Notification) { coordinator.refresh() }
+
+    func windowDidResignKey(_ notification: Notification) { coordinator.shortcuts.stopRecording() }
+    func windowWillClose(_ notification: Notification) { coordinator.shortcuts.stopRecording() }
+}
+
+@MainActor
+private struct SettingsView: View {
+    @ObservedObject private var coordinator: AppCoordinator
+    @ObservedObject private var settings: AppSettings
+    @ObservedObject private var shortcuts: ShortcutController
+
+    init(coordinator: AppCoordinator) {
+        self.coordinator = coordinator
+        settings = coordinator.settings
+        shortcuts = coordinator.shortcuts
     }
 
     var body: some View {
         Form {
-            Section("Recognition") {
-                Picker("Language", selection: Binding(
-                    get: { settings.recognitionLanguage },
-                    set: { newValue in
-                        settings.recognitionLanguage = newValue
-                        onChange(settings)
-                    }
-                )) {
-                    ForEach(availableLanguages) { language in
-                        Text(language.displayName).tag(language)
-                    }
-                }
-                Picker("Output Mode", selection: Binding(
-                    get: { settings.outputMode },
-                    set: { newValue in
-                        settings.outputMode = newValue
-                        onChange(settings)
-                    }
-                )) {
-                    ForEach(OutputMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-            }
-
-            Section("Capture") {
-                Toggle("Show selection dimensions", isOn: Binding(
-                    get: { settings.showDimensions },
-                    set: { newValue in
-                        settings.showDimensions = newValue
-                        onChange(settings)
-                    }
-                ))
-                Toggle("Launch at login", isOn: Binding(
-                    get: { settings.launchAtLogin },
-                    set: { newValue in
-                        settings.launchAtLogin = newValue
-                        onChange(settings)
-                    }
-                ))
-            }
-
-            Section("Global Shortcut") {
-                HStack {
-                    Text(settings.shortcutDescription(
-                        keyCode: settings.shortcutKeyCode,
-                        modifiers: settings.shortcutModifiers
-                    ))
-                    .font(.system(.body, design: .monospaced))
-                    Spacer()
-                    Button(recordingShortcut ? "Press a key combination…" : "Change…") {
-                        recordingShortcut = true
-                    }
-                    .disabled(recordingShortcut)
-                    Button("Reset to ⌃ ⌥ ⌘ T") {
-                        let shortcut = ClipLensSettings.defaultShortcut
-                        if onShortcutChange(shortcut.keyCode, shortcut.modifiers) {
-                            settings.shortcutKeyCode = shortcut.keyCode
-                            settings.shortcutModifiers = shortcut.modifiers
-                            onChange(settings)
-                        }
-                    }
-                }
-                if recordingShortcut {
-                    Text("Press a key combination now. Escape cancels and keeps the current shortcut.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .onKeyPress { press in
-                guard recordingShortcut else { return .ignored }
-                if press.key == .escape {
-                    recordingShortcut = false
-                    return .handled
-                }
-                // Require at least one modifier so the shortcut does
-                // not shadow ordinary typing.
-                let mods = press.modifiers
-                guard mods.contains(.control) || mods.contains(.option)
-                        || mods.contains(.command) || mods.contains(.shift) else {
-                    return .ignored
-                }
-                var carbonModifiers: UInt32 = 0
-                if mods.contains(.control) { carbonModifiers |= ClipLensSettings.modifierControl }
-                if mods.contains(.option) { carbonModifiers |= ClipLensSettings.modifierOption }
-                if mods.contains(.shift) { carbonModifiers |= ClipLensSettings.modifierShift }
-                if mods.contains(.command) { carbonModifiers |= ClipLensSettings.modifierCommand }
-                if let keyCode = Self.carbonKeyCode(for: press.key) {
-                    if onShortcutChange(keyCode, carbonModifiers) {
-                        settings.shortcutKeyCode = keyCode
-                        settings.shortcutModifiers = carbonModifiers
-                        onChange(settings)
-                    }
-                }
-                recordingShortcut = false
-                return .handled
-            }
+            if !coordinator.isPermitted { access }
+            shortcutSection
+            recognition
+            general
         }
         .formStyle(.grouped)
-        .padding()
-        .frame(width: 440)
-    }
-}
-
-/// Hosts the SwiftUI settings view in a native window.
-final class SettingsWindowController: NSWindowController {
-    init(settings: Binding<ClipLensSettings>,
-         availableLanguages: [RecognitionLanguage],
-         onChange: @escaping (ClipLensSettings) -> Void,
-         onShortcutChange: @escaping (UInt32, UInt32) -> Bool) {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 420),
-            styleMask: [.titled, .closable],
-            backing: .buffered, defer: false
-        )
-        window.title = "ClipLens Settings"
-        window.center()
-        window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: SettingsView(
-            settings: settings,
-            availableLanguages: availableLanguages,
-            onChange: onChange,
-            onShortcutChange: onShortcutChange
-        ))
-        super.init(window: window)
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+    // MARK: - Screen Recording access
+
+    private var access: some View {
+        Section("Screen Recording Access Needed") {
+            Text("""
+            ClipLens takes one picture of the area you select and reads its text on this Mac. The picture is never \
+            saved or sent anywhere. macOS calls this Screen Recording and asks for your permission.
+            """)
+            Text("Turn on ClipLens in System Settings, then reopen it. If it is already on, turn it off and on again.")
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("Open System Settings") { PermissionService.openSystemSettings() }
+                Button("Reopen ClipLens") { coordinator.reopen() }
+            }
+        }
+    }
+
+    // MARK: - Shortcuts
+
+    private var shortcutSection: some View {
+        Section("Shortcuts") {
+            LabeledContent("Capture Text") {
+                HStack {
+                    if shortcuts[.captureText] != .standard {
+                        Button("Reset to \(Shortcut.standard.displayName)") {
+                            shortcuts.stopRecording()
+                            shortcuts.assign(.standard, to: .captureText)
+                        }
+                    }
+                    recorder(for: .captureText)
+                }
+            }
+            LabeledContent("Capture Code") {
+                HStack {
+                    if shortcuts[.captureCode] != nil {
+                        Button("Remove") { shortcuts.removeCodeShortcut() }
+                    }
+                    recorder(for: .captureCode)
+                }
+            }
+            if let message = shortcuts.refusal ?? shortcuts.failure {
+                Label(message, systemImage: "exclamationmark.triangle")
+            }
+        }
+    }
+
+    private func recorder(for action: HotKeyAction) -> some View {
+        let isRecording = shortcuts.recording == action
+        return Button(isRecording ? "Type a shortcut…" : shortcuts[action]?.displayName ?? "Record Shortcut") {
+            if isRecording { shortcuts.stopRecording() } else { shortcuts.startRecording(action) }
+        }
+    }
+
+    // MARK: - Recognition and general
+
+    private var recognition: some View {
+        Section("Recognition") {
+            Picker("Language", selection: $coordinator.language) {
+                ForEach(coordinator.languages) { Text($0.displayName).tag($0) }
+            }
+            Picker("Output Mode", selection: $settings.values.outputMode) {
+                ForEach(OutputMode.allCases) { Text($0.displayName).tag($0) }
+            }
+            LabeledContent("Read a sample") {
+                Button("Test Recognition") { coordinator.testRecognition() }
+            }
+        }
+    }
+
+    private var general: some View {
+        Section("General") {
+            Toggle("Show size while selecting", isOn: $settings.values.showDimensions)
+            Toggle("Launch at Login", isOn: $coordinator.launchesAtLogin)
+        }
+    }
 }

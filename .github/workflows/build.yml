@@ -1,0 +1,34 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test
+        run: swift test
+      - name: Build
+        run: bash scripts/release.sh
+      - name: Install, replace, run and remove
+        run: |
+          bash install.sh "$RUNNER_TEMP/Applications"
+          bash install.sh "$RUNNER_TEMP/Applications"
+          codesign --verify --strict "$RUNNER_TEMP/Applications/ClipLens.app"
+          sleep 5
+          pgrep -x ClipLens || { echo "ClipLens is not running."; exit 1; }
+          bash uninstall.sh "$RUNNER_TEMP/Applications"
+      - uses: actions/upload-artifact@v7
+        if: matrix.os == 'macos-latest'
+        with:
+          name: ClipLens
+          path: dist/*.zip

@@ -1,101 +1,92 @@
-import Foundation
 import AppKit
+import ClipLensCore
+import CoreGraphics
 
-/// Quiet, non-blocking confirmations: a small floating pill that
-/// fades after about a second. Never steals focus, never opens a
-/// window, never blocks the return to the previous app.
-public final class FeedbackService: Sendable {
+/// Shows a short message near the bottom of the screen. It takes neither
+/// focus nor clicks, so work goes on underneath.
+@MainActor
+final class FeedbackService {
+    private var panel: NSPanel?
+    private var dismissal: Task<Void, Never>?
 
-    private var pillWindow: NSPanel?
-    private var dismissTask: Task<Void, Never>?
+    /// - Parameter duration: How long to show the message, or nil to leave it
+    ///   until the next one.
+    func show(_ message: String, symbol: String, for duration: Duration?) {
+        hide()
+        let panel = makePanel(message, symbol: symbol)
+        self.panel = panel
+        panel.orderFrontRegardless()
+        NSAccessibility.post(element: panel, notification: .announcementRequested, userInfo: [
+            .announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
 
-    public init() {}
-
-    /// Show "Copied N characters" for about one second.
-    public func showCopied(characterCount: Int) {
-        let text = characterCount == 1
-            ? "Copied 1 character"
-            : "Copied \(characterCount) characters"
-        show(message: text, symbol: "checkmark.circle.fill")
-    }
-
-    public func showFailure(_ message: String) {
-        show(message: message, symbol: "exclamationmark.triangle.fill")
-    }
-
-    private func show(message: String, symbol: String) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.dismissTask?.cancel()
-
-            let panel = NSPanel(
-                contentRect: NSRect(x: 0, y: 0, width: 280, height: 40),
-                styleMask: [.borderless, .nonactivatingPanel],
-                backing: .buffered, defer: false
-            )
-            panel.level = .statusBar
-            panel.isOpaque = false
-            panel.backgroundColor = .clear
-            panel.hasShadow = true
-            panel.ignoresMouseEvents = true
-            panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-
-            let container = NSVisualEffectView()
-            container.material = .hudWindow
-            container.state = .active
-            container.wantsLayer = true
-            container.layer?.cornerRadius = 10
-            container.layer?.masksToBounds = true
-            container.autoresizingMask = [.width, .height]
-
-            let stack = NSStackView()
-            stack.orientation = .horizontal
-            // No alignment is set: the stack is pinned to the
-            // container's edges below, so its subviews fill the pill.
-            stack.spacing = 8
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            stack.edgeInsets = NSEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
-
-            let symbolImage = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
-            let symbolView = NSImageView(image: symbolImage)
-            symbolView.contentTintColor = .white
-
-            let label = NSTextField(labelWithString: message)
-            label.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-            label.textColor = .white
-            label.lineBreakMode = .byTruncatingTail
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-            stack.addArrangedSubview(symbolView)
-            stack.addArrangedSubview(label)
-            container.addSubview(stack)
-            NSLayoutConstraint.activate([
-                stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                stack.topAnchor.constraint(equalTo: container.topAnchor),
-                stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            ])
-
-            panel.contentView = container
-            // Center near the bottom of the main screen.
-            if let main = NSScreen.main {
-                let frame = NSRect(
-                    x: main.frame.midX - 140,
-                    y: main.frame.minY + 60,
-                    width: 280, height: 40
-                )
-                panel.setFrame(frame, display: false)
-            }
-            panel.orderFrontRegardless()
-
-            self.pillWindow = panel
-            self.dismissTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                self?.dismissTask = nil
-                self?.pillWindow?.orderOut(nil)
-                self?.pillWindow = nil
-            }
+        guard let duration else { return }
+        dismissal = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            if !Task.isCancelled { self?.hide() }
         }
+    }
+
+    func hide() {
+        dismissal?.cancel()
+        dismissal = nil
+        panel?.orderOut(nil)
+        panel = nil
+    }
+
+    private func makePanel(_ message: String, symbol: String) -> NSPanel {
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        icon.contentTintColor = .secondaryLabelColor
+
+        let label = NSTextField(wrappingLabelWithString: message)
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.preferredMaxLayoutWidth = 380
+
+        let stack = NSStackView(views: [icon, label])
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 11, left: 14, bottom: 11, right: 16)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let background = NSVisualEffectView()
+        background.material = .hudWindow
+        background.state = .active
+        background.wantsLayer = true
+        background.layer?.cornerRadius = 11
+        background.layer?.masksToBounds = true
+        background.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: background.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: background.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: background.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: background.bottomAnchor),
+        ])
+
+        let panel = NSPanel(contentRect: frame(for: stack.fittingSize), styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.contentView = background
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        panel.animationBehavior = .none
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        panel.isReleasedWhenClosed = false
+        // Without this the message would vanish at once: ClipLens is not the
+        // active app after a capture.
+        panel.hidesOnDeactivate = false
+        return panel
+    }
+
+    /// Centered above the Dock on the display the pointer is on, which is
+    /// where the selection was made.
+    private func frame(for size: CGSize) -> CGRect {
+        let screens = NSScreen.screens
+        let index = OverlayLayout.displayIndex(at: NSEvent.mouseLocation, frames: screens.map(\.frame))
+        let area = (index.map { screens[$0] } ?? NSScreen.main)?.visibleFrame ?? .zero
+        return CGRect(x: (area.midX - size.width / 2).rounded(), y: area.minY + 48,
+                      width: size.width.rounded(.up), height: size.height.rounded(.up))
     }
 }
