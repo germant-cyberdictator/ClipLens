@@ -10,11 +10,10 @@ permissions:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15-intel, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # The build covers both kinds of Mac. The tests run on an Intel one: GitHub
+    # is so short of Apple Silicon Macs that it cancels jobs for them after a
+    # few hours, and that looks like a failure.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -31,7 +30,6 @@ jobs:
           pgrep -x ClipLens || { echo "ClipLens is not running."; exit 1; }
           bash uninstall.sh "$RUNNER_TEMP/Applications"
       - uses: actions/upload-artifact@v7
-        if: matrix.os == 'macos-latest'
         with:
           name: ClipLens
           path: dist/*.zip

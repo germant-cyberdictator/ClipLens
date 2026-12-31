@@ -61,7 +61,7 @@ SIGN_IDENTITY="Apple Development" bash build.sh
 
 `bash uninstall.sh` removes the app, its settings and its access.
 
-ClipLens is made for Apple Silicon. `bash build.sh --universal` also builds for Intel Macs, but nobody has tested it on one.
+ClipLens is made for Apple Silicon. `bash build.sh --universal` also builds for Intel Macs. The automatic tests pass on an Intel Mac, but nobody has used the app on one yet.
 
 ## Troubleshooting
 
